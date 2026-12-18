@@ -100,7 +100,6 @@ class SearchScreenState extends State<SearchScreen> {
     final provider = Provider.of<ChannelsProvider>(context, listen: false);
     final moviesProv = Provider.of<MoviesProvider>(context, listen: false);
     final tvProv = Provider.of<TvShowsProvider>(context, listen: false);
-    final previewLimited = provider.previewLimited;
     final isXtream = settings.isXtreamSource;
 
     setState(() {
@@ -110,6 +109,17 @@ class SearchScreenState extends State<SearchScreen> {
       }).toList();
       _hasSearched = true;
     });
+
+    if (!isXtream && settings.isBeenarCatalog) {
+      setState(() {
+        _isLoadingMovies = true;
+        _isLoadingTvShows = true;
+        _searchMovieResults = [];
+        _searchTvShowResults = [];
+      });
+      _searchBeenarCatalog(query, moviesProv, tvProv);
+      return;
+    }
 
     // Playlist mode: search only loaded Xtream catalog — never TMDB / Firestore.
     if (isXtream) {
@@ -126,41 +136,49 @@ class SearchScreenState extends State<SearchScreen> {
     }
 
     setState(() {
-      _isLoadingMovies = !previewLimited;
-      _isLoadingTvShows = !previewLimited;
-    });
-
-    if (previewLimited) {
+      _isLoadingMovies = moviesProv.status != MoviesStatus.success;
+      _isLoadingTvShows = tvProv.status != TvShowsStatus.success;
       _searchMovieResults = [];
       _searchTvShowResults = [];
+    });
+    if (moviesProv.status == MoviesStatus.initial) {
       moviesProv.fetchAllMovies();
-      tvProv.fetchAllTvShows();
-      return;
     }
+    if (tvProv.status == TvShowsStatus.initial) {
+      tvProv.fetchAllTvShows();
+    }
+  }
 
-    final tmdbService = TmdbService();
-
-    tmdbService.searchMovies(_searchQuery).then((movies) {
-      if (mounted) {
-        setState(() {
-          _searchMovieResults = movies;
-          _isLoadingMovies = false;
-        });
-      }
-    }).catchError((_) {
-      if (mounted) setState(() => _isLoadingMovies = false);
-    });
-
-    tmdbService.searchTvShows(_searchQuery).then((tvShows) {
-      if (mounted) {
-        setState(() {
-          _searchTvShowResults = tvShows;
-          _isLoadingTvShows = false;
-        });
-      }
-    }).catchError((_) {
-      if (mounted) setState(() => _isLoadingTvShows = false);
-    });
+  Future<void> _searchBeenarCatalog(
+    String query,
+    MoviesProvider moviesProv,
+    TvShowsProvider tvProv,
+  ) async {
+    try {
+      final results = await Future.wait([
+        moviesProv.searchBeenar(query),
+        tvProv.searchBeenar(query),
+      ]);
+      if (!mounted || _searchQuery.toLowerCase() != query) return;
+      setState(() {
+        _searchMovieResults = results[0] as List<Movie>;
+        _searchTvShowResults = results[1] as List<TvShow>;
+        _isLoadingMovies = false;
+        _isLoadingTvShows = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _searchMovieResults = moviesProv.trendingMovies
+            .where((movie) => movie.isBeenar && movie.title.toLowerCase().contains(query))
+            .toList();
+        _searchTvShowResults = tvProv.trendingTvShows
+            .where((show) => show.isBeenar && show.name.toLowerCase().contains(query))
+            .toList();
+        _isLoadingMovies = false;
+        _isLoadingTvShows = false;
+      });
+    }
   }
 
   Future<void> _searchXtreamCatalog(
@@ -248,30 +266,6 @@ class SearchScreenState extends State<SearchScreen> {
         rowId: 'search_tv',
       );
     }
-  }
-
-  List<Movie> _mergeMovies(List<Movie> kurdish, List<Movie> remote) {
-    final seen = <int>{};
-    final merged = <Movie>[];
-    for (final movie in kurdish) {
-      if (seen.add(movie.id)) merged.add(movie);
-    }
-    for (final movie in remote) {
-      if (seen.add(movie.id)) merged.add(movie);
-    }
-    return merged;
-  }
-
-  List<TvShow> _mergeTvShows(List<TvShow> kurdish, List<TvShow> remote) {
-    final seen = <int>{};
-    final merged = <TvShow>[];
-    for (final show in kurdish) {
-      if (seen.add(show.id)) merged.add(show);
-    }
-    for (final show in remote) {
-      if (seen.add(show.id)) merged.add(show);
-    }
-    return merged;
   }
 
   void _openPlayer(Channel channel, List<Channel> channels, int index) {
@@ -678,34 +672,23 @@ class SearchScreenState extends State<SearchScreen> {
           final q = _searchQuery.toLowerCase();
           final moviesProv = context.watch<MoviesProvider>();
           final tvProv = context.watch<TvShowsProvider>();
-          final kurdishMovieMatches = moviesProv.kurdishMovies
-              .where((m) => m.title.toLowerCase().contains(q))
+          final kurdishMovieMatches = moviesProv.trendingMovies
+              .where((m) => m.isKurdFilm && m.title.toLowerCase().contains(q))
               .toList();
-          final kurdishTvMatches = tvProv.kurdishTvShows
-              .where((t) => t.name.toLowerCase().contains(q))
+          final kurdishTvMatches = tvProv.trendingTvShows
+              .where((t) => t.isKurdFilm && t.name.toLowerCase().contains(q))
               .toList();
 
-          final movieResults = isXtream
-              ? _searchMovieResults
-              : previewLimited
-                  ? kurdishMovieMatches
-                  : _mergeMovies(kurdishMovieMatches, _searchMovieResults);
-          final tvResults = isXtream
-              ? _searchTvShowResults
-              : previewLimited
-                  ? kurdishTvMatches
-                  : _mergeTvShows(kurdishTvMatches, _searchTvShowResults);
+          final useCatalogSearch = isXtream || settings.isBeenarCatalog;
+          final movieResults = useCatalogSearch ? _searchMovieResults : kurdishMovieMatches;
+          final tvResults = useCatalogSearch ? _searchTvShowResults : kurdishTvMatches;
 
-          final moviesLoading = isXtream
+          final moviesLoading = useCatalogSearch
               ? _isLoadingMovies
-              : previewLimited
-                  ? moviesProv.status == MoviesStatus.loading
-                  : _isLoadingMovies;
-          final tvLoading = isXtream
+              : moviesProv.status == MoviesStatus.loading && movieResults.isEmpty;
+          final tvLoading = useCatalogSearch
               ? _isLoadingTvShows
-              : previewLimited
-                  ? tvProv.status == TvShowsStatus.loading
-                  : _isLoadingTvShows;
+              : tvProv.status == TvShowsStatus.loading && tvResults.isEmpty;
 
           final noResults = _hasSearched &&
               _searchChannelResults.isEmpty &&
@@ -728,9 +711,9 @@ class SearchScreenState extends State<SearchScreen> {
                         l10n.translate('search'),
                         style: TextStyle(
                           color: AppTheme.textPrimary,
-                          fontSize: isMobile ? 24 : 32,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
+                          fontSize: settings.isPremiumInterface ? (isMobile ? 34 : 42) : (isMobile ? 24 : 32),
+                          fontWeight: settings.isPremiumInterface ? FontWeight.w300 : FontWeight.w900,
+                          letterSpacing: settings.isPremiumInterface ? 8 : -0.5,
                         ),
                       ),
                       SizedBox(height: isMobile ? 16 : AppTheme.spacingL),

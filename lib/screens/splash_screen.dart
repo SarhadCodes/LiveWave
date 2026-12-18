@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/channels_provider.dart';
@@ -9,7 +8,6 @@ import '../providers/settings_provider.dart';
 import '../providers/activation_provider.dart';
 import '../providers/favorites_provider.dart';
 import '../widgets/app_navigation.dart';
-import '../config/app_theme.dart';
 import '../services/user_content_cleanup.dart';
 
 import '../utils/security_utils.dart';
@@ -56,6 +54,8 @@ class _SplashScreenState extends State<SplashScreen> {
       channelsProvider.setContentSource(settings.contentSource);
       moviesProvider.setContentSource(settings.contentSource);
       tvShowsProvider.setContentSource(settings.contentSource);
+      moviesProvider.setCatalogProvider(settings.catalogProvider);
+      tvShowsProvider.setCatalogProvider(settings.catalogProvider);
       
       final startTime = DateTime.now();
       
@@ -104,155 +104,99 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: Color(0xFF070707),
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. Cinematic Background
-          Image.network(
-            'https://images.unsplash.com/photo-1626814026160-2237a95fc5a0?q=80&w=2070&auto=format&fit=crop',
-            fit: BoxFit.cover,
-          ),
-          
-          // 2. Liquid Glass Blur
-          BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withOpacity(0.5),
-                    AppTheme.backgroundColor.withOpacity(0.8),
-                    AppTheme.backgroundColor,
-                  ],
-                ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(0, -0.15),
+                radius: 0.95,
+                colors: [
+                  Color(0xFF161616),
+                  Color(0xFF070707),
+                ],
               ),
             ),
           ),
-          
-          // 3. Central Branding Content
           Center(
-            child: Consumer<SettingsProvider>(
-              builder: (context, settings, _) {
-                return Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // App Logo with White Background and Glow
-                    Container(
-                      width: 120,
-                      height: 120,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(28),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppTheme.primaryColor.withOpacity(0.3),
-                            blurRadius: 30,
-                            spreadRadius: 2,
-                          ),
-                        ],
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.all(Radius.circular(28)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Color(0x66000000),
+                        blurRadius: 28,
+                        offset: Offset(0, 16),
                       ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(20.0),
-                        child: Image.asset(
-                          'assets/icon.png',
-                          fit: BoxFit.contain,
-                        ),
-                      ),
+                    ],
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Image(
+                      image: AssetImage('assets/icon.png'),
+                      width: 84,
+                      height: 84,
+                      fit: BoxFit.contain,
                     ),
-                    const SizedBox(height: 32),
-                    
-                    // App Name
-                    Text(
-                      'WAVE',
-                      style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 36,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 4.0,
-                        shadows: [
-                          Shadow(
-                            color: Colors.black.withOpacity(0.5),
-                            blurRadius: 15,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'PREMIUM EXPERIENCE',
-                      style: TextStyle(
-                        color: AppTheme.primaryColor,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 2.5,
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 60),
-                    
-                    // Minimalist Loading Line
-                    Container(
-                      width: 220,
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(1.5),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(1.5),
-                        child: LinearProgressIndicator(
-                          backgroundColor: Colors.transparent,
-                          valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primaryColor),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    const Text(
-                      'INITIALIZING SECURE STREAMS',
-                      style: TextStyle(
-                        color: Colors.white30,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                  ],
-                );
-              },
+                  ),
+                ),
+                SizedBox(height: 36),
+                Text(
+                  'WAVE',
+                  style: TextStyle(
+                    color: Color(0xFFF5F5F5),
+                    fontSize: 34,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 10,
+                    height: 1,
+                  ),
+                ),
+                SizedBox(height: 18),
+                DecoratedBox(
+                  decoration: BoxDecoration(color: Color(0xFF3A3A3A)),
+                  child: SizedBox(width: 28, height: 1),
+                ),
+                SizedBox(height: 16),
+                Text(
+                  'PREMIUM',
+                  style: TextStyle(
+                    color: Color(0xFF8A8A8A),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 4.5,
+                  ),
+                ),
+                SizedBox(height: 64),
+                SizedBox(
+                  width: 148,
+                  height: 1,
+                  child: LinearProgressIndicator(
+                    backgroundColor: Color(0xFF2A2A2A),
+                    color: Color(0xFFE8E8E8),
+                    minHeight: 1,
+                  ),
+                ),
+              ],
             ),
           ),
-          
-          // Bottom tag
-          const Positioned(
-            bottom: 50,
+          Positioned(
+            bottom: 48,
             left: 0,
             right: 0,
-            child: Center(
-              child: Column(
-                children: [
-                  Text(
-                    'POWERED BY KURDLOGS TECHNOLOGY',
-                    style: TextStyle(
-                      color: Colors.white12,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 3.0,
-                    ),
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    'VERSION 1.0.0',
-                    style: TextStyle(
-                      color: Colors.white10,
-                      fontSize: 8,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
+            child: Text(
+              'KURDLOGS',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF4A4A4A),
+                fontSize: 10,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 4,
               ),
             ),
           ),

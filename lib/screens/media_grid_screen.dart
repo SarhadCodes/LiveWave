@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../config/app_theme.dart';
+import '../providers/settings_provider.dart';
 import '../widgets/media_card.dart';
 import '../services/tmdb_service.dart';
 import '../models/movie.dart';
@@ -12,12 +14,14 @@ class MediaGridScreen extends StatefulWidget {
   final String title;
   final List<dynamic> items;
   final bool isMobile;
+  final bool cinema;
 
   const MediaGridScreen({
     super.key,
     required this.title,
     required this.items,
     required this.isMobile,
+    this.cinema = false,
   });
 
   @override
@@ -128,10 +132,11 @@ class _MediaGridScreenState extends State<MediaGridScreen> {
               ),
               title: Text(
                 widget.title,
-                style: const TextStyle(
+                style: TextStyle(
                   color: AppTheme.textPrimary,
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
+                  fontSize: widget.cinema ? 22 : 24,
+                  fontWeight: widget.cinema ? FontWeight.w500 : FontWeight.bold,
+                  letterSpacing: widget.cinema ? 0.3 : 0,
                 ),
               ),
             ),
@@ -183,6 +188,7 @@ class _MediaGridScreenState extends State<MediaGridScreen> {
 
     return MediaCard(
       id: 'grid_$id',
+      cinema: widget.cinema,
       title: title,
       posterUrl: TmdbService.getPosterUrl(posterPath),
       rating: rating,
@@ -209,11 +215,11 @@ class _MediaGridScreenState extends State<MediaGridScreen> {
           elevation: 0,
           title: Text(
             widget.title,
-            style: const TextStyle(
+            style: TextStyle(
               color: AppTheme.textPrimary,
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.5,
+              fontSize: widget.cinema ? 22 : 18,
+              fontWeight: widget.cinema ? FontWeight.w500 : FontWeight.w900,
+              letterSpacing: widget.cinema ? 0.3 : -0.5,
             ),
           ),
           leading: IconButton(

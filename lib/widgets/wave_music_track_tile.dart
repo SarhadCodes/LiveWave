@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../config/app_theme.dart';
 import '../models/wave_music_track.dart';
+import '../providers/settings_provider.dart';
 import '../providers/wave_music_provider.dart';
 import 'wave_music_format.dart';
 
@@ -54,12 +55,16 @@ class WaveMusicTrackTile extends StatelessWidget {
       },
       child: Builder(builder: (context) {
         final focused = Focus.of(context).hasFocus;
+        final premium = context.watch<SettingsProvider>().isPremiumInterface;
         return Material(
           color: focused
               ? Colors.white.withValues(alpha: 0.08)
               : playing
-                  ? Colors.white.withValues(alpha: 0.04)
+                  ? Colors.white.withValues(alpha: premium ? 0.06 : 0.04)
                   : Colors.transparent,
+          shape: premium
+              ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))
+              : null,
           child: InkWell(
             onTap: onTap,
             onLongPress: onMore,
@@ -79,7 +84,7 @@ class WaveMusicTrackTile extends StatelessWidget {
                       ),
                     ),
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(premium ? 14 : 6),
                     child: SizedBox(
                       width: 48,
                       height: 48,
@@ -97,8 +102,8 @@ class WaveMusicTrackTile extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: playing ? Colors.white : AppTheme.textPrimary,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
+                            fontWeight: premium ? FontWeight.w500 : FontWeight.w700,
+                            fontSize: premium ? 15 : 14,
                           ),
                         ),
                         Text(

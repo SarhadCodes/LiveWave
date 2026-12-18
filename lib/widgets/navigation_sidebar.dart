@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../config/app_nav.dart';
@@ -22,10 +21,8 @@ class NavigationSidebar extends StatefulWidget {
   NavigationSidebarState createState() => NavigationSidebarState();
 }
 
-class NavigationSidebarState extends State<NavigationSidebar>
-    with TickerProviderStateMixin {
+class NavigationSidebarState extends State<NavigationSidebar> {
   final List<FocusNode> _focusNodes = List.generate(AppNavIndex.count, (_) => FocusNode());
-  late AnimationController _glowController;
 
   /// Focus a sidebar item — used to auto-focus Home on TV app open.
   void requestFocusOnItem(int index) {
@@ -38,11 +35,6 @@ class NavigationSidebarState extends State<NavigationSidebar>
   @override
   void initState() {
     super.initState();
-    _glowController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2000),
-    )..repeat(reverse: true);
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) requestFocusOnItem(widget.selectedIndex);
     });
@@ -50,7 +42,6 @@ class NavigationSidebarState extends State<NavigationSidebar>
 
   @override
   void dispose() {
-    _glowController.dispose();
     for (var node in _focusNodes) {
       node.dispose();
     }
@@ -71,11 +62,11 @@ class NavigationSidebarState extends State<NavigationSidebar>
     final settings = Provider.of<SettingsProvider>(context);
     final isRtl = settings.isRtl;
 
+    final premium = settings.isPremiumInterface;
     return Container(
-      width: 72,
+      width: premium ? 92 : 72,
       decoration: BoxDecoration(
-        // Glassmorphism base
-        color: const Color(0xFF0F0F0F).withOpacity(0.85),
+        color: const Color(0xFF0F0F0F),
         border: Border(
           right: isRtl
               ? BorderSide.none
@@ -91,10 +82,7 @@ class NavigationSidebarState extends State<NavigationSidebar>
               : BorderSide.none,
         ),
       ),
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Column(
+      child: Column(
             children: [
               const SizedBox(height: 20),
 
@@ -148,8 +136,6 @@ class NavigationSidebarState extends State<NavigationSidebar>
 
               const SizedBox(height: 20),
             ],
-          ),
-        ),
       ),
     );
   }
@@ -179,7 +165,7 @@ class NavigationSidebarState extends State<NavigationSidebar>
               return KeyEventResult.handled;
             }
             if (widget.selectedIndex == AppNavIndex.search ||
-                widget.selectedIndex == AppNavIndex.wave) {
+                widget.selectedIndex == AppNavIndex.home) {
               final tvNav = TvNavigationScope.maybeOf(context);
               if (tvNav?.isTvLayout == true) {
                 tvNav!.focusPrimaryContent?.call();
@@ -191,7 +177,7 @@ class NavigationSidebarState extends State<NavigationSidebar>
           if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
             if (isRtl) {
               if (widget.selectedIndex == AppNavIndex.search ||
-                  widget.selectedIndex == AppNavIndex.wave) {
+                  widget.selectedIndex == AppNavIndex.home) {
                 final tvNav = TvNavigationScope.maybeOf(context);
                 if (tvNav?.isTvLayout == true) {
                   tvNav!.focusPrimaryContent?.call();
@@ -266,12 +252,17 @@ class NavigationSidebarState extends State<NavigationSidebar>
                     width: isSelected ? 20 : 0,
                     height: 2.5,
                     decoration: BoxDecoration(
-                      color: AppTheme.accentRed,
+                      color: context.watch<SettingsProvider>().isPremiumInterface
+                          ? Colors.white
+                          : AppTheme.accentRed,
                       borderRadius: BorderRadius.circular(2),
                       boxShadow: isSelected
                           ? [
                               BoxShadow(
-                                color: AppTheme.accentRed.withOpacity(0.5),
+                                color: (context.watch<SettingsProvider>().isPremiumInterface
+                                        ? Colors.white
+                                        : AppTheme.accentRed)
+                                    .withOpacity(0.5),
                                 blurRadius: 8,
                                 spreadRadius: 0,
                               ),

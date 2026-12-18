@@ -4,7 +4,9 @@ import '../../config/app_theme.dart';
 import '../../services/telegram_ingest_service.dart';
 
 class AdminTelegramTab extends StatefulWidget {
-  const AdminTelegramTab({super.key});
+  final String query;
+
+  const AdminTelegramTab({super.key, this.query = ''});
 
   @override
   State<AdminTelegramTab> createState() => _AdminTelegramTabState();
@@ -84,6 +86,17 @@ class _AdminTelegramTabState extends State<AdminTelegramTab> {
     }
   }
 
+  List<dynamic> get _visibleItems {
+    final q = widget.query.trim().toLowerCase();
+    if (q.isEmpty) return _items;
+    return _items.where((raw) {
+      final item = Map<String, dynamic>.from(raw as Map);
+      final title = item['title']?.toString().toLowerCase() ?? '';
+      final status = item['status']?.toString().toLowerCase() ?? '';
+      return title.contains(q) || status.contains(q);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = (_status?['settings'] as Map?)?.cast<String, dynamic>() ?? {};
@@ -102,11 +115,15 @@ class _AdminTelegramTabState extends State<AdminTelegramTab> {
           if (_loading) const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
           if (_error != null) Text(_error!, style: const TextStyle(color: Colors.redAccent)),
           if (!_loading)
-            ..._items.map((raw) => _itemCard(Map<String, dynamic>.from(raw as Map))),
-          if (!_loading && _items.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text('No Telegram imports in this queue.', style: TextStyle(color: Colors.white38), textAlign: TextAlign.center),
+            ..._visibleItems.map((raw) => _itemCard(Map<String, dynamic>.from(raw as Map))),
+          if (!_loading && _visibleItems.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                widget.query.trim().isEmpty ? 'No Telegram imports in this queue.' : 'No matches',
+                style: const TextStyle(color: Colors.white38),
+                textAlign: TextAlign.center,
+              ),
             ),
         ],
       ),

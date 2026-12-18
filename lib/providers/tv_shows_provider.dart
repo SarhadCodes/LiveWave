@@ -1,18 +1,30 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import '../models/tv_show.dart';
-import '../services/tmdb_service.dart';
 import '../services/xtream_service.dart';
+import 'beenar/beenar_catalogue.dart';
+import 'beenar/beenar_provider.dart';
+import 'beenar/models/beenar_content.dart';
+import 'kurdfilm/kurdfilm_catalogue.dart';
+import 'kurdfilm/kurdfilm_provider.dart';
+import 'kurdfilm/models/kurdfilm_content.dart';
 import 'settings_provider.dart';
 
 enum TvShowsStatus { initial, loading, success, error }
 
 class TvShowsProvider extends ChangeNotifier {
-  final TmdbService _tmdbService = TmdbService();
   final XtreamService _xtreamService = XtreamService();
+  final KurdFilmProvider _kurdFilmProvider = KurdFilmProvider();
+  final KurdFilmCatalogueMapper _kurdFilmCatalogue = KurdFilmCatalogueMapper();
+  final BeenarProvider _beenarProvider = BeenarProvider();
+  final BeenarCatalogueMapper _beenarCatalogue = BeenarCatalogueMapper();
 
   TvShowsStatus _status = TvShowsStatus.initial;
   String? _errorMessage;
   String _contentSource = SettingsProvider.contentSourceFirestore;
+  String _catalogProvider = SettingsProvider.catalogProviderKurdFilm;
+  int _fetchGeneration = 0;
 
   List<TvShow> _trendingTvShows = [];
   List<TvShow> _popularTvShows = [];
@@ -56,11 +68,28 @@ class TvShowsProvider extends ChangeNotifier {
     _contentSource = source;
   }
 
+  void setCatalogProvider(String provider) {
+    _catalogProvider = provider;
+  }
+
+  Future<List<TvShow>> searchBeenar(String query) async {
+    final result = await _beenarProvider.search(query);
+    final shows = <TvShow>[];
+    const batchSize = 5;
+    final items = result.shows;
+    for (var i = 0; i < items.length; i += batchSize) {
+      final batch = items.skip(i).take(batchSize);
+      shows.addAll(await Future.wait(batch.map(_beenarCatalogue.enrichShow)));
+    }
+    return shows;
+  }
+
   Future<void> fetchAllTvShows({bool force = false}) async {
     if (!force && (_status == TvShowsStatus.loading || _status == TvShowsStatus.success)) {
       return;
     }
 
+    final generation = ++_fetchGeneration;
     _status = TvShowsStatus.loading;
     _errorMessage = null;
     notifyListeners();
@@ -68,16 +97,21 @@ class TvShowsProvider extends ChangeNotifier {
     try {
       if (_contentSource == SettingsProvider.contentSourceXtream) {
         await _fetchFromXtream();
+      } else if (_catalogProvider == SettingsProvider.catalogProviderBeenar) {
+        await _fetchFromBeenar(generation);
       } else {
-        await _fetchFromTmdb();
+        await _fetchFromTmdb(generation);
       }
+      if (generation != _fetchGeneration) return;
       _applyPreviewCap();
       _status = TvShowsStatus.success;
     } catch (e) {
+      if (generation != _fetchGeneration) return;
       debugPrint('[TvShowsProvider] Error fetching TV shows: $e');
       _status = TvShowsStatus.error;
       _errorMessage = e.toString();
     }
+    if (generation != _fetchGeneration) return;
     notifyListeners();
   }
 
@@ -104,44 +138,123 @@ class TvShowsProvider extends ChangeNotifier {
     _animeTvShows = [];
   }
 
-  Future<void> _fetchFromTmdb() async {
+  Future<void> _fetchFromBeenar(int generation) async {
     _showsByCategory.clear();
     _categories = [];
+    _popularTvShows = [];
+    _topRatedTvShows = [];
+    _onTheAirTvShows = [];
+    _animeTvShows = [];
+    _kurdishTvShows = [];
 
-    // Phase 1: hero row first so the screen can paint within a few seconds.
-    final trendingFuture = _tmdbService.getTrendingTvShows();
-    final restFuture = Future.wait([
-      _tmdbService.getPopularTvShows(),
-      _tmdbService.getTopRatedTvShows(),
-      _tmdbService.getOnTheAirTvShows(),
-      _tmdbService.getAnimeTvShows(),
-    ]);
-    final kurdishFuture = _tmdbService.getListItems('8649243').catchError((e) {
-      debugPrint('[TvShowsProvider] Error loading Kurdish list: $e');
-      return {'movies': <dynamic>[], 'tvShows': <TvShow>[]};
-    });
-
-    _trendingTvShows = await trendingFuture;
-    _applyPreviewCap();
-    notifyListeners();
-
-    final rest = await restFuture;
-    _popularTvShows = rest[0];
-    _topRatedTvShows = rest[1];
-    _onTheAirTvShows = rest[2];
-    _animeTvShows = rest[3];
-
-    try {
-      final listData = await kurdishFuture;
-      _kurdishTvShows = listData['tvShows'] as List<TvShow>;
-    } catch (e) {
-      debugPrint('[TvShowsProvider] Error loading Kurdish list: $e');
-      _kurdishTvShows = [];
+    final items = await _beenarProvider.fetchAllTvShows();
+    if (generation != _fetchGeneration) return;
+    if (items.isEmpty) {
+      throw Exception('Beenar TV catalogue is unavailable');
     }
-    _applyPreviewCap();
+
+    final usedIds = <int>{};
+    _trendingTvShows = [
+      for (final item in items) _uniqueShow(_beenarCatalogue.placeholderShow(item), usedIds),
+    ];
+    notifyListeners();
+    unawaited(_enrichBeenarShows(items, generation));
+  }
+
+  Future<void> _fetchFromTmdb(int generation) async {
+    _showsByCategory.clear();
+    _categories = [];
+    _popularTvShows = [];
+    _topRatedTvShows = [];
+    _onTheAirTvShows = [];
+    _animeTvShows = [];
+    _kurdishTvShows = [];
+
+    final items = await _kurdFilmProvider.fetchAllTvShows();
+    if (generation != _fetchGeneration) return;
+    if (items.isEmpty) {
+      throw Exception('KurdFilm TV catalogue is unavailable');
+    }
+
+    final usedIds = <int>{};
+    _trendingTvShows = [
+      for (final item in items) _uniqueShow(_kurdFilmCatalogue.placeholderShow(item), usedIds),
+    ];
+    notifyListeners();
+    unawaited(_enrichShows(items, generation));
+  }
+
+  TvShow _uniqueShow(TvShow show, Set<int> usedIds) {
+    if (show.id <= 0 || usedIds.add(show.id)) return show;
+    final raw = int.tryParse(show.beenarId ?? show.kurdFilmId ?? '')?.abs() ?? show.id.abs();
+    return TvShow(
+      id: raw == 0 ? -1 : -raw,
+      name: show.name,
+      overview: show.overview,
+      posterPath: show.posterPath,
+      backdropPath: show.backdropPath,
+      firstAirDate: show.firstAirDate,
+      voteAverage: show.voteAverage,
+      voteCount: show.voteCount,
+      genreIds: show.genreIds,
+      genreLabels: show.genreLabels,
+      popularity: show.popularity,
+      runtimeMinutes: show.runtimeMinutes,
+      categoryName: show.categoryName,
+      kurdFilmId: show.kurdFilmId,
+      beenarId: show.beenarId,
+      country: show.country,
+    );
+  }
+
+  Future<void> _enrichBeenarShows(List<BeenarTitle> items, int generation) async {
+    const batchSize = 5;
+    for (var i = 0; i < items.length; i += batchSize) {
+      if (generation != _fetchGeneration) return;
+      final batch = items.skip(i).take(batchSize);
+      await Future.wait(batch.map((item) async {
+        try {
+          final enriched = await _beenarCatalogue.enrichShow(item);
+          if (generation != _fetchGeneration) return;
+          final index = _trendingTvShows.indexWhere((s) => s.beenarId == item.id);
+          if (index < 0) return;
+          final clash = enriched.id > 0 &&
+              _trendingTvShows.any((s) => s.beenarId != item.id && s.id == enriched.id);
+          _trendingTvShows[index] = clash ? _uniqueShow(enriched, {enriched.id}) : enriched;
+        } catch (e) {
+          debugPrint('[TvShowsProvider] TMDB enrich skipped for Beenar ${item.id}: $e');
+        }
+      }));
+      if (generation != _fetchGeneration) return;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _enrichShows(List<KurdFilmContent> items, int generation) async {
+    const batchSize = 5;
+    for (var i = 0; i < items.length; i += batchSize) {
+      if (generation != _fetchGeneration) return;
+      final batch = items.skip(i).take(batchSize);
+      await Future.wait(batch.map((item) async {
+        try {
+          final enriched = await _kurdFilmCatalogue.enrichShow(item);
+          if (generation != _fetchGeneration) return;
+          final index = _trendingTvShows.indexWhere((s) => s.kurdFilmId == item.id);
+          if (index < 0) return;
+          final clash = enriched.id > 0 &&
+              _trendingTvShows.any((s) => s.kurdFilmId != item.id && s.id == enriched.id);
+          _trendingTvShows[index] = clash ? _uniqueShow(enriched, {enriched.id}) : enriched;
+        } catch (e) {
+          debugPrint('[TvShowsProvider] TMDB enrich skipped for ${item.id}: $e');
+        }
+      }));
+      if (generation != _fetchGeneration) return;
+      notifyListeners();
+    }
   }
 
   void reset() {
+    _fetchGeneration++;
     _status = TvShowsStatus.initial;
     _trendingTvShows = [];
     _popularTvShows = [];

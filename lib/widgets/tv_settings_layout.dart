@@ -378,6 +378,8 @@ class TvSettingsDetailOption extends StatefulWidget {
   final VoidCallback onSelect;
   final IconData? icon;
   final String? imageAsset;
+  final double imageWidth;
+  final double imageHeight;
   final bool autofocus;
 
   const TvSettingsDetailOption({
@@ -388,6 +390,8 @@ class TvSettingsDetailOption extends StatefulWidget {
     required this.onSelect,
     this.icon,
     this.imageAsset,
+    this.imageWidth = 32,
+    this.imageHeight = 22,
     this.autofocus = false,
   });
 
@@ -456,8 +460,8 @@ class _TvSettingsDetailOptionState extends State<TvSettingsDetailOption> {
                   borderRadius: BorderRadius.circular(6),
                   child: Image.asset(
                     widget.imageAsset!,
-                    width: 32,
-                    height: 22,
+                    width: widget.imageWidth,
+                    height: widget.imageHeight,
                     fit: BoxFit.cover,
                   ),
                 )

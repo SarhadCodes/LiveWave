@@ -1,5 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/settings_provider.dart';
 import 'package:flutter/services.dart';
 import '../config/app_theme.dart';
 import '../l10n/app_localizations.dart';
@@ -35,24 +37,25 @@ class CastSection extends StatelessWidget {
     if (cast.isEmpty) return const SizedBox.shrink();
 
     final l10n = AppLocalizations.of(context);
-    final tileWidth = isTV ? 120.0 : 96.0;
-    final photoSize = isTV ? 108.0 : 88.0;
+    final premium = context.watch<SettingsProvider>().layoutMode == 'mobile';
+    final tileWidth = isTV ? 120.0 : (premium ? 108.0 : 96.0);
+    final photoSize = isTV ? 108.0 : (premium ? 100.0 : 88.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          l10n.translate('cast').toUpperCase(),
-          style: const TextStyle(
+          premium ? l10n.translate('cast') : l10n.translate('cast').toUpperCase(),
+          style: TextStyle(
             color: Colors.white54,
-            fontSize: 14,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 2,
+            fontSize: premium ? 18 : 14,
+            fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+            letterSpacing: premium ? 0.3 : 2,
           ),
         ),
         const SizedBox(height: 16),
         SizedBox(
-          height: isTV ? 186 : 168,
+          height: isTV ? 186 : (premium ? 188 : 168),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: cast.length,

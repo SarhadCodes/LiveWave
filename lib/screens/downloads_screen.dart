@@ -94,13 +94,14 @@ class DownloadsScreen extends StatelessWidget {
   }
 
   Widget _buildDownloadCard(BuildContext context, DownloadService service, DownloadItem item) {
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     return Card(
       color: Colors.transparent,
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Colors.white24),
+        borderRadius: BorderRadius.circular(premium ? 22 : 12),
+        side: BorderSide(color: premium ? Colors.white.withValues(alpha: 0.12) : Colors.white24),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

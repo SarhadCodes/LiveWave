@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/settings_provider.dart';
 import 'package:flutter/services.dart';
 import '../config/app_theme.dart';
 import '../l10n/app_localizations.dart';
@@ -85,10 +87,15 @@ class _SearchBarWidgetState extends State<SearchBarWidget> {
       },
       child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
+          height: context.watch<SettingsProvider>().isPremiumInterface ? 58 : null,
           padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
-            color: AppTheme.cardColor,
-            borderRadius: BorderRadius.circular(30),
+            color: context.watch<SettingsProvider>().isPremiumInterface
+                ? const Color(0xFF101012)
+                : AppTheme.cardColor,
+            borderRadius: BorderRadius.circular(
+              context.watch<SettingsProvider>().isPremiumInterface ? 18 : 30,
+            ),
             border: Border.all(
               color: _isFocused 
                   ? AppTheme.primaryColor 

@@ -5,9 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/playback_subtitle.dart';
 import '../models/watch_history_item.dart';
 import '../screens/media_custom_player_screen.dart';
 import '../services/download_service.dart';
+import 'beenar/beenar_playback_resolver.dart';
+import 'kurdfilm/kurdfilm_playback_resolver.dart';
+import 'kurdfilm/models/kurdfilm_playback_result.dart';
 
 class WatchHistoryProvider extends ChangeNotifier {
   static const _itemsKey = 'watch_history_items';
@@ -167,10 +171,21 @@ class WatchHistoryProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  static void play(BuildContext context, WatchHistoryItem item) {
+  static Future<void> play(BuildContext context, WatchHistoryItem item) async {
     final downloads = Provider.of<DownloadService>(context, listen: false);
     String? customUrl = item.streamUrl;
     String? customSubtitleUrl;
+    var customSubtitles = const <PlaybackSubtitle>[];
+    Map<String, String>? customHeaders;
+    String? kurdFilmId;
+    String? beenarPlaybackRef;
+    if (customUrl != null && customUrl.startsWith('kurdfilm://')) {
+      kurdFilmId = customUrl.substring('kurdfilm://'.length);
+      customUrl = null;
+    } else if (customUrl != null && customUrl.startsWith('beenar://')) {
+      beenarPlaybackRef = customUrl.substring('beenar://'.length);
+      customUrl = null;
+    }
 
     final downloadId = downloads.generateId(
       item.contentId,
@@ -187,6 +202,90 @@ class WatchHistoryProvider extends ChangeNotifier {
       }
     }
 
+    // KurdFilm stream URLs expire — always resolve a fresh one and its subtitles.
+    final playingLocalFile = customUrl != null && customUrl.startsWith('file:');
+    final needsKurdFilm = !playingLocalFile &&
+        (kurdFilmId != null ||
+            (customUrl != null && _looksLikeKurdFilmStream(customUrl)));
+    if (needsKurdFilm && (kurdFilmId != null || item.tmdbId != null)) {
+      try {
+        final resolver = KurdFilmPlaybackResolver();
+        final tmdbId = item.tmdbId != null && item.tmdbId! > 0 ? item.tmdbId : null;
+        final resolved = item.isMovie
+            ? await resolver.resolveMovie(kurdFilmId: kurdFilmId, tmdbId: tmdbId)
+            : await resolver.resolveEpisode(
+                kurdFilmId: kurdFilmId,
+                tmdbId: tmdbId,
+                season: item.season ?? 1,
+                episode: item.episode ?? 1,
+              );
+        customUrl = resolved.streamUrl;
+        customHeaders = resolved.headers;
+        customSubtitles = resolved.subtitles;
+        if (customSubtitles.isEmpty) {
+          customSubtitleUrl = resolved.subtitleUrl ?? customSubtitleUrl;
+        }
+      } on KurdFilmPlaybackException catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.userMessage)),
+          );
+        }
+        return;
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Unable to resume KurdFilm playback.'),
+            ),
+          );
+        }
+        return;
+      }
+    }
+
+    final playingBeenarLocal = customUrl != null && customUrl.startsWith('file:');
+    if (!playingBeenarLocal && beenarPlaybackRef != null) {
+      try {
+        final parts = beenarPlaybackRef.split('/');
+        final resolver = BeenarPlaybackResolver();
+        final BeenarPlaybackOptions options;
+        String? serverId;
+        if (parts.length >= 2 && parts.first == 'movie') {
+          options = await resolver.resolveMovie(parts[1]);
+          serverId = parts.length > 2 ? parts[2] : null;
+        } else if (parts.length >= 4 && parts.first == 'tv') {
+          options = await resolver.resolveEpisode(
+            parts[1],
+            season: int.tryParse(parts[2]) ?? item.season ?? 1,
+            episode: int.tryParse(parts[3]) ?? item.episode ?? 1,
+          );
+          serverId = parts.length > 4 ? parts[4] : null;
+        } else {
+          options = const BeenarPlaybackOptions(playable: [], externalPages: []);
+        }
+        final source = await resolver.sourceById(options.playable, serverId);
+        if (source == null) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('This source cannot be played inside Wave.')),
+            );
+          }
+          return;
+        }
+        customUrl = source.streamUrl;
+        customHeaders = source.headers;
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Unable to resume this title.')),
+          );
+        }
+        return;
+      }
+    }
+
+    if (!context.mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -204,9 +303,19 @@ class WatchHistoryProvider extends ChangeNotifier {
           xtreamSeriesId: item.xtreamSeriesId,
           customUrl: customUrl,
           customSubtitleUrl: customSubtitleUrl,
+          customSubtitles: customSubtitles,
+          kurdFilmId: kurdFilmId,
+          beenarPlaybackRef: beenarPlaybackRef,
+          customHeaders: customHeaders,
         ),
       ),
     );
+  }
+
+  static bool _looksLikeKurdFilmStream(String url) {
+    return url.contains('2plus2isequalto1.by') ||
+        url.contains('/v1/proxy') ||
+        url.contains('self-encrypt.');
   }
 
   bool _isCompleted(int positionMs, int durationMs) {

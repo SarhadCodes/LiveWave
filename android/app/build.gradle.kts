@@ -22,14 +22,17 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // ... existing configuration
         applicationId = "com.livewave.kurdlogs.live_wave"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Phones and TV boxes are ARM. x86_64 is only the emulator and
+        // duplicates libmpv, jlibtorrent, and the Flutter engine.
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -47,7 +50,11 @@ android {
 
     packaging {
         jniLibs {
+            // Compress native libraries inside the APK. They are extracted once
+            // at install, which is what makes the sideload file smaller.
+            useLegacyPackaging = true
             pickFirsts += listOf("lib/**/libc++_shared.so")
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
         }
     }
 }
@@ -75,6 +82,7 @@ dependencies {
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2")
     // Needed for OnBackPressedDispatcher used by the live TV player back handler
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("com.frostwire:jlibtorrent-android:2.1.2.0")
 }
 
 flutter {

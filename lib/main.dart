@@ -6,8 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'config/app_theme.dart';
 import 'providers/channels_provider.dart';
 import 'providers/settings_provider.dart';
-import 'widgets/app_navigation.dart';
-import 'screens/tv_home_screen.dart';
 
 import 'screens/splash_screen.dart';
 import 'providers/movies_provider.dart';
@@ -23,12 +21,11 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'firebase_options.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'l10n/app_localizations.dart';
-import 'dart:io';
+import 'package:media_kit/media_kit.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  // If you're going to use other Firebase services in the background, such as Firestore,
-  // make sure you call `Firebase.initializeApp()` before using other Firebase services.
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
@@ -37,9 +34,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  try {
+    WakelockPlus.enable();
+  } catch (_) {}
   debugPrint('--- WAVE STARTING ---');
   
-  // Initialize Firebase with a timeout to prevent hanging on Desktop if config is missing
   try {
     debugPrint('Initializing Firebase...');
     await Firebase.initializeApp(
@@ -47,10 +47,8 @@ void main() async {
     ).timeout(const Duration(seconds: 5));
     debugPrint('Firebase initialized.');
     
-    // Set the background messaging handler early on, as a named top-level function
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
     
-    // Request permission (mostly for iOS/Android 13+)
     final messaging = FirebaseMessaging.instance;
     await messaging.requestPermission(
       alert: true,
@@ -58,7 +56,6 @@ void main() async {
       sound: true,
     );
     
-    // Get token for debugging/server-side use
     String? token = await messaging.getToken();
     debugPrint('FCM Token: $token');
     
@@ -67,7 +64,6 @@ void main() async {
     debugPrint('Continuing to launch app UI...');
   }
 
-  // Load layout preference for orientation
   SharedPreferences? prefs;
   try {
     prefs = await SharedPreferences.getInstance();
@@ -111,7 +107,6 @@ class LiveWaveApp extends StatelessWidget {
       ],
       child: Consumer<SettingsProvider>(
         builder: (context, settings, _) {
-          // Sync language and content source to ChannelsProvider
           WidgetsBinding.instance.addPostFrameCallback((_) {
             final channels = Provider.of<ChannelsProvider>(context, listen: false);
             final movies = Provider.of<MoviesProvider>(context, listen: false);
@@ -125,7 +120,10 @@ class LiveWaveApp extends StatelessWidget {
           return MaterialApp(
             title: 'WAVE',
             debugShowCheckedModeBanner: false,
-            theme: AppTheme.darkThemeFor(settings.language),
+            theme: AppTheme.darkThemeFor(
+              settings.language,
+              premium: settings.isPremiumInterface,
+            ),
             locale: Locale(settings.language),
             supportedLocales: const [
               Locale('en', ''),
@@ -142,7 +140,6 @@ class LiveWaveApp extends StatelessWidget {
             ],
             builder: (context, child) {
               final data = MediaQuery.of(context);
-              // Apply a global scale factor for TV to make UI more compact and professional
               final isTV = data.size.width > 900; 
               return MediaQuery(
                 data: data.copyWith(

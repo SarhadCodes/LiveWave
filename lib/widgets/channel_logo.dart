@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
@@ -15,9 +16,45 @@ Uint8List decodeBase64Logo(String dataUri) {
   return base64Decode(dataUri.substring(commaIndex + 1));
 }
 
+/// Keeps decoded upload logos so ListView rebuilds / channel switches don't
+/// re-decode huge base64 strings (that flash was the flicker).
+class Base64LogoCache {
+  Base64LogoCache._();
+
+  static const _maxEntries = 128;
+  static final Map<int, Uint8List> _bytesByKey = {};
+  static final List<int> _lru = [];
+
+  static int _keyFor(String dataUri) =>
+      Object.hash(dataUri.length, dataUri.hashCode);
+
+  static Uint8List bytesFor(String dataUri) {
+    final key = _keyFor(dataUri);
+    final cached = _bytesByKey[key];
+    if (cached != null) {
+      _lru.remove(key);
+      _lru.add(key);
+      return cached;
+    }
+    final decoded = decodeBase64Logo(dataUri);
+    _bytesByKey[key] = decoded;
+    _lru.add(key);
+    while (_lru.length > _maxEntries) {
+      final evict = _lru.removeAt(0);
+      _bytesByKey.remove(evict);
+    }
+    return decoded;
+  }
+
+  static void clear() {
+    _bytesByKey.clear();
+    _lru.clear();
+  }
+}
+
 /// A widget that displays a channel logo, supporting both:
 ///  • Network URLs (via [CachedNetworkImage])
-///  • Base64 data URIs (via [Image.memory])
+///  • Base64 data URIs (via cached [MemoryImage])
 ///
 /// Falls back to [fallback] when the logo is empty or fails to load.
 class ChannelLogo extends StatelessWidget {
@@ -54,13 +91,16 @@ class ChannelLogo extends StatelessWidget {
     // ── Base64 data URI ──────────────────────────────────────────────────
     if (isBase64Logo(logo)) {
       try {
-        final bytes = decodeBase64Logo(logo);
+        final bytes = Base64LogoCache.bytesFor(logo);
         if (bytes.isEmpty) return _fallbackWidget;
-        return Image.memory(
-          bytes,
+        // Same MemoryImage instance bytes → ImageCache hit, no flicker.
+        return Image(
+          image: MemoryImage(bytes),
           width: width,
           height: height,
           fit: fit,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
           errorBuilder: (_, __, ___) => _fallbackWidget,
         );
       } catch (_) {
@@ -75,6 +115,8 @@ class ChannelLogo extends StatelessWidget {
       height: height,
       fit: fit,
       memCacheWidth: memCacheWidth,
+      fadeInDuration: Duration.zero,
+      fadeOutDuration: Duration.zero,
       placeholder: (_, __) => SizedBox(
         width: width,
         height: height,

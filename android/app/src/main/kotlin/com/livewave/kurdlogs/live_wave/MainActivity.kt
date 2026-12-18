@@ -9,6 +9,7 @@ import android.util.Log
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -40,6 +41,7 @@ class MainActivity : FlutterFragmentActivity() {
             Log.i(tag, "WSA detected — disabling Impeller (Skia GLES), hardware acceleration stays on")
         }
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun getMacAddress(): String {
@@ -99,6 +101,88 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(cookieManager.getCookie(url))
                 }
                 "getMacAddress" -> result.success(getMacAddress())
+                "listVideoDecoders" -> {
+                    val mime = call.argument<String>("mime") ?: "video/hevc"
+                    try {
+                        result.success(
+                            com.livewave.kurdlogs.live_wave.playback.HevcCodecProbe.list(mime),
+                        )
+                    } catch (e: Exception) {
+                        Log.e(tag, "Decoder list failed: ${e.message}")
+                        result.error("decoder_list", "Could not list decoders", null)
+                    }
+                }
+                "shareInspectorReports" -> {
+                    val jsonPath = call.argument<String>("jsonPath")
+                    val textPath = call.argument<String>("textPath")
+                    if (jsonPath.isNullOrBlank() || textPath.isNullOrBlank()) {
+                        result.error("invalid_report", "Report path required", null)
+                    } else {
+                        try {
+                            val json = java.io.File(jsonPath)
+                            val text = java.io.File(textPath)
+                            val root = java.io.File(cacheDir, "player_inspector").canonicalFile
+                            val jsonOk = json.canonicalFile.path == root.path ||
+                                json.canonicalFile.path.startsWith(root.path + java.io.File.separator)
+                            val textOk = text.canonicalFile.path == root.path ||
+                                text.canonicalFile.path.startsWith(root.path + java.io.File.separator)
+                            if (!jsonOk || !textOk || !json.isFile || !text.isFile) {
+                                result.error("invalid_report", "Report path rejected", null)
+                            } else {
+                                val authority = "$packageName.playerinspector"
+                                val jsonUri = androidx.core.content.FileProvider.getUriForFile(
+                                    this,
+                                    authority,
+                                    json,
+                                )
+                                val textUri = androidx.core.content.FileProvider.getUriForFile(
+                                    this,
+                                    authority,
+                                    text,
+                                )
+                                val share = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
+                                    type = "*/*"
+                                    putParcelableArrayListExtra(
+                                        android.content.Intent.EXTRA_STREAM,
+                                        arrayListOf(jsonUri, textUri),
+                                    )
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = android.content.Intent.createChooser(share, "Wave player report")
+                                chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(chooser)
+                                result.success(true)
+                            }
+                        } catch (e: Exception) {
+                            Log.e(tag, "Inspector share failed: ${e.message}")
+                            result.error("share_failed", "Could not open the share sheet", null)
+                        }
+                    }
+                }
+                "openExternalPlayer" -> {
+                    val url = call.argument<String>("url")
+                    val title = call.argument<String>("title") ?: "Live TV"
+                    if (!url.isNullOrBlank()) {
+                        try {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                if (url.startsWith("magnet:")) {
+                                    data = android.net.Uri.parse(url)
+                                } else {
+                                    setDataAndType(android.net.Uri.parse(url), "video/*")
+                                }
+                                putExtra("title", title)
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            Log.e(tag, "Failed to launch external player: ${e.message}")
+                            result.error("LAUNCH_ERROR", e.message, null)
+                        }
+                    } else {
+                        result.error("INVALID_URL", "URL is empty", null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

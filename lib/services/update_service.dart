@@ -9,7 +9,13 @@ import 'package:live_wave/config/app_theme.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class UpdateService {
-  static const String _updateUrl = 'https://raw.githubusercontent.com/SarhadCodes/live_wave_updates/refs/heads/main/version.json';
+  /// Remote version metadata (version / build / notes).
+  static const String _updateUrl =
+      'https://raw.githubusercontent.com/SarhadCodes/live_wave_updates/refs/heads/main/version.json';
+
+  /// APK served when the user taps Get It / Update.
+  static const String apkDownloadUrl =
+      'https://github.com/SarhadCodes/LiveWave/releases/download/v7.0.0/Wave.apk';
 
   static Future<void> checkForUpdate(BuildContext context, {bool showNoUpdate = false}) async {
     if (Platform.isIOS) return;
@@ -19,10 +25,19 @@ class UpdateService {
       
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final String latestVersion = data['version'] ?? '1.0.0';
-        final int latestBuild = data['buildNumber'] ?? 0;
-        final String apkUrl = data['url'] ?? '';
-        final String notes = data['releaseNotes'] ?? 'New version available';
+        var latestVersion = data['version']?.toString() ?? '7.0.0';
+        var latestBuild = data['buildNumber'] is int
+            ? data['buildNumber'] as int
+            : int.tryParse('${data['buildNumber']}') ?? 0;
+        // Offer Wave v7.0.0 until remote version.json is bumped past this build.
+        if (latestBuild < 70) {
+          latestBuild = 70;
+          latestVersion = '7.0.0';
+        }
+        // Always download from the official Wave.apk release link.
+        const String apkUrl = apkDownloadUrl;
+        final String notes = data['releaseNotes']?.toString() ??
+            'Wave 7.0.0 — tap Get It to download and install.';
 
         final PackageInfo packageInfo = await PackageInfo.fromPlatform();
         final int currentBuild = int.tryParse(packageInfo.buildNumber) ?? 0;
@@ -236,7 +251,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryColor, foregroundColor: Colors.black),
             onPressed: _startDownload,
-            child: const Text('UPDATE NOW', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('GET IT', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ] else if (isFinished) ...[
            ElevatedButton(

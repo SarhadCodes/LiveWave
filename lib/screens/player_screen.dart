@@ -9,7 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../config/app_theme.dart';
+import '../diagnostics/player_inspector.dart';
 import '../l10n/app_localizations.dart';
+import '../alternative_live_player.dart';
+import '../live_engine_memory.dart';
 import '../ios_live_player.dart';
 import '../iptv_exo_player.dart';
 import '../models/channel.dart';
@@ -18,6 +21,7 @@ import '../providers/settings_provider.dart';
 import '../screens/security_block_screen.dart';
 import '../utils/security_utils.dart';
 import '../widgets/channel_logo.dart';
+import '../widgets/player_inspector_panel.dart';
 
 class PlayerScreen extends StatefulWidget {
   final Channel channel;
@@ -65,7 +69,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   static const _aspectLabels = ['Auto', '16:9', '4:3', 'Stretch', 'Zoom'];
   int _aspectRatioIndex = 0;
+  /// Player 2 uses FFmpeg and can decode HEVC plus MPEG audio when ExoPlayer cannot.
+  bool _alternativePlayer = false;
+  bool _playerPreferenceLoaded = false;
+  Set<String> _hevcChannelIds = {};
+  /// One automatic Standard → HEVC switch per channel, so a failure cannot loop.
+  bool _autoHevcTried = false;
   bool _showAspectHint = false;
+  bool _inspectorOpen = false;
+  DateTime? _inspectorClosedAt;
+  int _inspectorGestureStep = 0;
+  DateTime? _inspectorGestureAt;
+  final GlobalKey<PlayerInspectorPanelState> _inspectorKey =
+      GlobalKey<PlayerInspectorPanelState>(debugLabel: 'playerInspector');
 
   int _retryAttempt = 0;
   int _playbackGeneration = 0;
@@ -75,6 +91,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   final FocusNode _backButtonFocusNode = FocusNode(debugLabel: 'playerBack');
   final FocusNode _favoriteFocusNode = FocusNode(debugLabel: 'playerFavorite');
   final FocusNode _aspectRatioFocusNode = FocusNode(debugLabel: 'playerAspect');
+  final FocusNode _playerSwitchFocusNode = FocusNode(debugLabel: 'playerSwitch');
   final FocusNode _channelsFocusNode = FocusNode(debugLabel: 'playerChannels');
   static const MethodChannel _backChannel =
       MethodChannel('com.livewave.player/back');
@@ -90,7 +107,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   LivePlayerHandle _createLivePlayer() {
     if (Platform.isIOS) return IosLivePlayerController();
+    if (_alternativePlayer) return AlternativeLivePlayerController();
     return IptvExoPlayerController();
+  }
+
+  String get _otherPlayerLabel => _alternativePlayer ? 'Standard' : 'HEVC';
+
+  String get _engineLabel {
+    if (Platform.isIOS) return 'iOS (AVPlayer)';
+    if (_alternativePlayer) return 'HEVC (libmpv)';
+    return 'Standard (Media3 ExoPlayer)';
   }
 
   @override
@@ -118,9 +144,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
 
     _loadAspectRatioPreference();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_livePlayer.ensureInitialized());
-      unawaited(_startLivePlayback());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _loadPlayerPreference();
+      if (!mounted) return;
+      setState(() => _playerPreferenceLoaded = true);
+      await _livePlayer.ensureInitialized();
+      if (!mounted) return;
+      await _startLivePlayback();
     });
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     if (Platform.isAndroid) {
@@ -197,6 +227,60 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     });
   }
 
+  String _channelKey(Channel channel) {
+    final id = channel.id.trim();
+    if (id.isNotEmpty) return id;
+    return channel.name.trim().toLowerCase();
+  }
+
+  bool _channelNeedsHevc(Channel channel) {
+    if (Platform.isIOS) return false;
+    return _hevcChannelIds.contains(_channelKey(channel));
+  }
+
+  Future<void> _loadPlayerPreference() async {
+    try {
+      _hevcChannelIds = await LiveEngineMemory.load();
+      _alternativePlayer = _channelNeedsHevc(_currentChannel);
+    } catch (e) {
+      debugPrint('Failed to load player preference: $e');
+    }
+  }
+
+  Future<void> _rememberChannelEngine(Channel channel, {required bool needsHevc}) async {
+    final key = _channelKey(channel);
+    if (key.isEmpty) return;
+    if (needsHevc) {
+      _hevcChannelIds.add(key);
+    } else {
+      _hevcChannelIds.remove(key);
+    }
+    try {
+      await LiveEngineMemory.save(_hevcChannelIds);
+    } catch (e) {
+      debugPrint('Failed to save channel player: $e');
+    }
+  }
+
+  Future<void> _switchPlayerEngine({bool? toHevc}) async {
+    if (Platform.isIOS) return;
+    _retryTimer?.cancel();
+    _retryAttempt = 0;
+    _playbackGeneration++;
+    final next = toHevc ?? !_alternativePlayer;
+    if (!next) _autoHevcTried = false;
+    await _rememberChannelEngine(_currentChannel, needsHevc: next);
+    await _releasePlayback();
+    if (!mounted) return;
+    setState(() {
+      _alternativePlayer = next;
+      _hasError = false;
+      _player = null;
+    });
+    await _playCurrentChannel();
+    _showChannelInfoOverlay();
+  }
+
   Future<void> _loadAspectRatioPreference() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -241,10 +325,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _onPlayerEvent(String event, Map<String, dynamic> data) {
     if (!mounted) return;
+    PlayerInspector.instance.onLiveEvent(event, data);
     switch (event) {
       case 'firstFrameRendered':
         _showChannelInfoOverlay();
         _retryAttempt = 0;
+        if (!_alternativePlayer && _hevcChannelIds.contains(_channelKey(_currentChannel))) {
+          unawaited(_rememberChannelEngine(_currentChannel, needsHevc: false));
+        }
         if (mounted) setState(() => _hasError = false);
         break;
       case 'initialized':
@@ -284,6 +372,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
     try {
       debugPrint('[Player] Playing channel=${_currentChannel.name}');
+      PlayerInspector.instance.beginPlayback(
+        engine: _engineLabel,
+        channel: _currentChannel.name,
+      );
       await _livePlayer.ensureInitialized();
       if (!mounted || generation != _playbackGeneration) return;
       if (traceIos) IosLivePlayerController.mark('player ensured');
@@ -308,12 +400,18 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void _scheduleRetryOrError() {
     if (!mounted || _hasError) return;
     if (_retryAttempt >= _maxRetryAttempts) {
+      if (!Platform.isIOS && !_alternativePlayer && !_autoHevcTried) {
+        _autoHevcTried = true;
+        unawaited(_switchPlayerEngine(toHevc: true));
+        return;
+      }
       setState(() => _hasError = true);
       return;
     }
     _retryTimer?.cancel();
+    final generation = _playbackGeneration;
     _retryTimer = Timer(const Duration(milliseconds: _retryBackoffMs), () async {
-      if (!mounted || _hasError) return;
+      if (!mounted || _hasError || generation != _playbackGeneration) return;
       _retryAttempt++;
       try {
         await _livePlayer.retry();
@@ -339,10 +437,24 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _switchToChannel(Channel channel) async {
     _retryTimer?.cancel();
     _retryAttempt = 0;
-    setState(() {
-      _currentChannel = channel;
-      _hasError = false;
-    });
+    _autoHevcTried = false;
+    final needsHevc = _channelNeedsHevc(channel);
+    if (needsHevc != _alternativePlayer) {
+      _playbackGeneration++;
+      await _releasePlayback();
+      if (!mounted) return;
+      setState(() {
+        _currentChannel = channel;
+        _alternativePlayer = needsHevc;
+        _player = null;
+        _hasError = false;
+      });
+    } else {
+      setState(() {
+        _currentChannel = channel;
+        _hasError = false;
+      });
+    }
     await _playCurrentChannel();
   }
 
@@ -399,8 +511,81 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   bool get _isTvMode => _initialLayoutMode == 'tv';
 
+  void _openInspector() {
+    if (!mounted || _inspectorOpen || _showChannelSelector) return;
+    setState(() => _inspectorOpen = true);
+  }
+
+  void _closeInspector() {
+    if (!mounted || !_inspectorOpen) return;
+    _inspectorClosedAt = DateTime.now();
+    setState(() => _inspectorOpen = false);
+  }
+
+  bool _noteInspectorGesture(LogicalKeyboardKey key) {
+    const sequence = <LogicalKeyboardKey>[
+      LogicalKeyboardKey.arrowLeft,
+      LogicalKeyboardKey.arrowRight,
+      LogicalKeyboardKey.arrowLeft,
+      LogicalKeyboardKey.arrowRight,
+    ];
+    final now = DateTime.now();
+    if (_inspectorGestureAt == null ||
+        now.difference(_inspectorGestureAt!) > const Duration(seconds: 2)) {
+      _inspectorGestureStep = 0;
+    }
+    if (key != sequence[_inspectorGestureStep]) {
+      _inspectorGestureStep = key == sequence.first ? 1 : 0;
+      _inspectorGestureAt = now;
+      return false;
+    }
+    _inspectorGestureStep++;
+    _inspectorGestureAt = now;
+    if (_inspectorGestureStep < sequence.length) return false;
+    _inspectorGestureStep = 0;
+    _openInspector();
+    return true;
+  }
+
+  Future<void> _sampleInspector({required bool readEngine}) async {
+    if (!mounted) return;
+    PlayerInspector.instance.sampleHost();
+    final player = _player;
+    if (player is IptvExoPlayerController) {
+      await player.collectDiagnostics();
+      return;
+    }
+    if (readEngine && player is AlternativeLivePlayerController) {
+      await player.refreshDiagnostics();
+    }
+  }
+
   bool _handleHardwareKey(KeyEvent event) {
+    if (_inspectorOpen) {
+      if (event is KeyDownEvent) {
+        if (_isBackKey(event.logicalKey)) {
+          _closeInspector();
+          return true;
+        }
+        _inspectorKey.currentState?.onRemoteKey(event.logicalKey);
+      }
+      return event is KeyDownEvent || event is KeyRepeatEvent;
+    }
+
+    if (event is KeyRepeatEvent &&
+        _isActivateKey(event.logicalKey) &&
+        !_showChannelSelector) {
+      _openInspector();
+      return true;
+    }
+
     if (event is! KeyDownEvent) return false;
+
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu ||
+        event.logicalKey == LogicalKeyboardKey.settings) {
+      _openInspector();
+      return true;
+    }
 
     if (_isActivateKey(event.logicalKey)) {
       if (_showChannelSelector) return false;
@@ -467,11 +652,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _backButtonFocusNode.dispose();
     _favoriteFocusNode.dispose();
     _aspectRatioFocusNode.dispose();
+    _playerSwitchFocusNode.dispose();
     _channelsFocusNode.dispose();
     _channelScrollController.dispose();
     _categoryScrollController.dispose();
 
     unawaited(_releasePlayback());
+    PlayerInspector.instance.endSession();
 
     if (!_exitInProgress) {
       unawaited(_restoreOrientationAfterPlayer());
@@ -595,6 +782,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   List<FocusNode> get _bottomChromeFocusOrder => [
         _favoriteFocusNode,
         _aspectRatioFocusNode,
+        _playerSwitchFocusNode,
         _channelsFocusNode,
       ];
 
@@ -744,6 +932,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _handleBackAction() {
     if (_exitInProgress) return;
+    if (_inspectorOpen) {
+      _closeInspector();
+      return;
+    }
+    final closedAt = _inspectorClosedAt;
+    if (closedAt != null &&
+        DateTime.now().difference(closedAt) < const Duration(milliseconds: 400)) {
+      return;
+    }
     if (_showChannelSelector) {
       if (_isTvMode && _categoryPanelVisible) {
         setState(() {
@@ -865,6 +1062,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
+    if (!_playerPreferenceLoaded) {
+      return const Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(child: CircularProgressIndicator(color: AppTheme.primaryColor)),
+      );
+    }
     final player = _livePlayer;
 
     return PopScope(
@@ -884,6 +1087,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         child: Focus(
           autofocus: true,
           onKeyEvent: (node, event) {
+            if (_inspectorOpen) return KeyEventResult.handled;
             if (event is KeyDownEvent) {
               if (_showChannelSelector) {
                 if (_isCategoryFocused) {
@@ -966,6 +1170,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   unawaited(_switchToChannelByOffset(1));
                   return KeyEventResult.handled;
                 }
+                if (_noteInspectorGesture(event.logicalKey)) {
+                  return KeyEventResult.handled;
+                }
                 if (_isActivateKey(event.logicalKey)) {
                   _handleOkPress();
                   return KeyEventResult.handled;
@@ -1006,10 +1213,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   ),
                   if (!_hasError &&
                       !_showChannelInfo &&
-                      !_showChannelSelector)
+                      !_showChannelSelector &&
+                      !_inspectorOpen)
                     Positioned.fill(
                       child: GestureDetector(
                         onTap: _onPlayerTap,
+                        onLongPress: _openInspector,
                         behavior: HitTestBehavior.translucent,
                         child: const SizedBox.expand(),
                       ),
@@ -1031,6 +1240,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       ],
                     ),
                   ),
+                  if (_inspectorOpen)
+                    PlayerInspectorPanel(
+                      key: _inspectorKey,
+                      onClose: _closeInspector,
+                      onSample: _sampleInspector,
+                    ),
                 ],
               ),
             ),
@@ -1130,6 +1345,34 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       ),
                     ),
                     const SizedBox(height: 40),
+                    if (!Platform.isIOS) ...[
+                      GestureDetector(
+                        onTap: () => unawaited(_switchPlayerEngine()),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 48,
+                            vertical: 18,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _alternativePlayer ? AppTheme.primaryColor : AppTheme.accentRed,
+                            border: Border.all(
+                              color: _alternativePlayer ? Colors.white : AppTheme.accentRed,
+                              width: 1,
+                            ),
+                          ),
+                          child: Text(
+                            'PLAY WITH $_otherPlayerLabel'.toUpperCase(),
+                            style: TextStyle(
+                              color: _alternativePlayer ? Colors.black : Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 2.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     Focus(
                       autofocus: true,
                       onKeyEvent: (node, event) {
@@ -1224,6 +1467,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Widget _buildPlayerControlsBar() {
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     final categoryLabel = _currentChannel.category.trim();
     final categoryColor = categoryLabel.isNotEmpty
         ? AppTheme.getCategoryColor(categoryLabel)
@@ -1248,7 +1492,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             minimum: const EdgeInsets.fromLTRB(20, 0, 20, 18),
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final compact = constraints.maxWidth < 520;
+                final compact = constraints.maxWidth < 1100;
                 return Consumer<ChannelsProvider>(
                   builder: (context, channelsProvider, _) {
                     final isFavorite =
@@ -1256,14 +1500,17 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     final l10n = AppLocalizations.of(context);
                     return Container(
                   decoration: BoxDecoration(
-                    color: AppTheme.surfaceColor,
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: AppTheme.cardColor),
+                    color: premium ? const Color(0xF0101012) : AppTheme.surfaceColor,
+                    borderRadius: BorderRadius.circular(premium ? 28 : 22),
+                    border: Border.all(
+                      color: premium ? Colors.white.withValues(alpha: 0.14) : AppTheme.cardColor,
+                    ),
                   ),
                   child: IntrinsicHeight(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (!premium)
                         Container(
                           width: 4,
                           color: categoryColor,
@@ -1290,12 +1537,22 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                       ),
                                     ),
                                     SizedBox(width: compact ? 8 : 12),
+                                    Expanded(
+                                      child: Align(
+                                        alignment: Alignment.centerRight,
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerRight,
+                                          child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
                                     _buildControlActionButton(
                                       icon: isFavorite
                                           ? Icons.favorite_rounded
                                           : Icons.favorite_border_rounded,
                                       label: l10n.translate('favorites'),
                                       compact: compact,
+                                      showLabel: true,
                                       focusNode: _favoriteFocusNode,
                                       idleIconColor: isFavorite
                                           ? AppTheme.accentRed
@@ -1313,19 +1570,45 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                       icon: Icons.aspect_ratio_rounded,
                                       label: _aspectLabels[_aspectRatioIndex],
                                       compact: compact,
+                                      showLabel: true,
                                       focusNode: _aspectRatioFocusNode,
                                       onTap: () {
                                         _cycleAspectRatio();
                                         _startHideChannelInfoTimer();
                                       },
                                     ),
+                                    if (!Platform.isIOS) ...[
+                                      const SizedBox(width: 8),
+                                      _buildControlActionButton(
+                                        icon: Icons.switch_video_rounded,
+                                        label: _alternativePlayer ? 'HEVC' : 'Standard',
+                                        compact: compact,
+                                        showLabel: true,
+                                        focusNode: _playerSwitchFocusNode,
+                                        idleIconColor: _alternativePlayer ? AppTheme.accentRed : null,
+                                        idleBackgroundColor: _alternativePlayer
+                                            ? AppTheme.accentRed.withValues(alpha: 0.18)
+                                            : null,
+                                        idleBorderColor: _alternativePlayer ? AppTheme.accentRed : null,
+                                        onTap: () {
+                                          unawaited(_switchPlayerEngine());
+                                          _startHideChannelInfoTimer();
+                                        },
+                                      ),
+                                    ],
                                     const SizedBox(width: 8),
                                     _buildControlActionButton(
                                       icon: Icons.grid_view_rounded,
                                       label: 'Channels',
                                       compact: compact,
+                                      showLabel: true,
                                       focusNode: _channelsFocusNode,
                                       onTap: _openChannelSelector,
+                                    ),
+                                          ],
+                                        ),
+                                        ),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1388,10 +1671,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             _buildLiveBadge(),
             if (channelPosition != null) ...[
               const SizedBox(width: 8),
-              _buildMetaChip(
-                icon: Icons.swap_vert_rounded,
-                label: channelPosition,
-                color: AppTheme.textSecondary,
+              Flexible(
+                child: _buildMetaChip(
+                  icon: Icons.swap_vert_rounded,
+                  label: channelPosition,
+                  color: AppTheme.textSecondary,
+                ),
               ),
             ],
           ],
@@ -1411,10 +1696,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         ),
         if (categoryLabel.isNotEmpty) ...[
           const SizedBox(height: 10),
-          _buildMetaChip(
-            icon: Icons.category_rounded,
-            label: categoryLabel.toUpperCase(),
-            color: categoryColor,
+          Row(
+            children: [
+              Flexible(
+                child: _buildMetaChip(
+                  icon: Icons.category_rounded,
+                  label: categoryLabel.toUpperCase(),
+                  color: categoryColor,
+                ),
+              ),
+            ],
           ),
         ],
       ],
@@ -1505,6 +1796,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     FocusNode? focusNode,
     Color? idleIconColor,
     Color? idleBackgroundColor,
+    Color? idleBorderColor,
+    bool? showLabel,
   }) {
     return Focus(
       focusNode: focusNode,
@@ -1534,6 +1827,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
           final isFocused = Focus.of(context).hasFocus;
           final contentColor =
               isFocused ? Colors.black : (idleIconColor ?? Colors.white);
+          final visibleLabel = showLabel ?? !compact;
           return GestureDetector(
             onTap: onTap,
             child: AnimatedContainer(
@@ -1549,7 +1843,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     : (idleBackgroundColor ?? AppTheme.cardColor),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: isFocused ? Colors.white : AppTheme.textTertiary,
+                  color: isFocused ? Colors.white : (idleBorderColor ?? AppTheme.textTertiary),
                   width: isFocused ? 2.5 : 1,
                 ),
               ),
@@ -1557,10 +1851,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(icon, color: contentColor, size: compact ? 17 : 18),
-                  if (!compact) ...[
+                  if (visibleLabel) ...[
                     const SizedBox(width: 8),
                     Text(
                       label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: contentColor,
                         fontWeight: FontWeight.w800,
@@ -1606,7 +1902,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   static const double _channelListWidthFull = 420;
   static const double _channelListWidthCompact = 300;
-  static const Color _channelListBackground = Color(0xFF141414);
 
   Widget _buildChannelListDismissArea() {
     return Positioned(
@@ -1637,7 +1932,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         curve: Curves.easeOutCubic,
         width: _channelSelectorWidth(context),
         child: Container(
-          color: _channelListBackground,
+          margin: const EdgeInsets.fromLTRB(10, 12, 0, 12),
+          decoration: BoxDecoration(
+            color: const Color(0xF20B0B0D),
+            borderRadius: const BorderRadius.horizontal(right: Radius.circular(28)),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: SafeArea(
             left: false,
             right: false,
@@ -1652,14 +1953,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 12, 6, 10),
+                          padding: const EdgeInsets.fromLTRB(14, 16, 8, 12),
                           child: Text(
-                            l10n.translate('categories').toUpperCase(),
+                            l10n.translate('categories'),
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.4,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: 0.2,
                             ),
                           ),
                         ),
@@ -1685,7 +1986,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       ],
                     ),
                   ),
-                  Container(width: 1, color: Colors.white24),
+                  Container(width: 1, color: Colors.white.withValues(alpha: 0.08)),
                 ],
                 Expanded(
                   flex: showCategories ? 3 : 1,
@@ -1693,18 +1994,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
                         child: Row(
                           children: [
-                            Container(
-                              width: 4,
-                              height: 18,
-                              decoration: BoxDecoration(
-                                color: AppTheme.primaryColor,
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
                             Expanded(
                               child: Text(
                                 _selectedCategory,
@@ -1712,10 +2004,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: Colors.white,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.8,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w500,
+                                  letterSpacing: 0.2,
                                 ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${_channels.length}',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.55),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ],
@@ -1759,9 +2060,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     return Container(
       width: 40,
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.04),
-        border: const Border(
-          right: BorderSide(color: Colors.white24),
+        color: Colors.white.withValues(alpha: 0.04),
+        border: Border(
+          right: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
       ),
       child: Column(
@@ -1805,29 +2106,31 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         width: double.infinity,
-        height: 48,
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        height: 46,
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: isFocused ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: isFocused
+              ? Colors.white
+              : (isSelected ? Colors.white.withValues(alpha: 0.12) : Colors.transparent),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: isFocused
                 ? Colors.white
-                : (isSelected ? Colors.white54 : Colors.white24),
-            width: isFocused ? 2 : 1,
+                : (isSelected ? Colors.white.withValues(alpha: 0.7) : Colors.white.withValues(alpha: 0.08)),
+            width: isFocused || isSelected ? 1.5 : 1,
           ),
         ),
         child: Row(
           children: [
             Container(
-              width: 3,
-              height: 18,
+              width: isSelected ? 8 : 6,
+              height: isSelected ? 8 : 6,
               decoration: BoxDecoration(
                 color: highlighted
                     ? (isFocused ? Colors.black87 : Colors.white)
-                    : Colors.white38,
-                borderRadius: BorderRadius.circular(2),
+                    : Colors.white24,
+                shape: BoxShape.circle,
               ),
             ),
             const SizedBox(width: 8),
@@ -1851,37 +2154,39 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Widget _buildChannelItem(Channel channel, bool isFocused) {
+    final playing = channel.id == _currentChannel.id;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
-      height: 66,
-      margin: const EdgeInsets.only(bottom: 6),
+      height: 72,
+      margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: isFocused ? Colors.white : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        color: isFocused
+            ? Colors.white
+            : (playing ? Colors.white.withValues(alpha: 0.08) : const Color(0xFF141416)),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isFocused ? Colors.white : Colors.white24,
-          width: isFocused ? 2 : 1,
+          color: isFocused
+              ? Colors.white
+              : (playing ? Colors.white.withValues(alpha: 0.72) : Colors.white.withValues(alpha: 0.08)),
+          width: isFocused || playing ? 1.5 : 1,
         ),
       ),
       child: Row(
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 52,
+            height: 52,
             decoration: BoxDecoration(
               color: isFocused ? Colors.grey.shade100 : Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: isFocused ? Colors.black12 : Colors.transparent,
-              ),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(14),
               child: ChannelLogo(
                 logo: channel.logo,
-                width: 48,
-                height: 48,
+                width: 52,
+                height: 52,
                 fit: BoxFit.contain,
                 fallback: Icon(
                   Icons.tv,
@@ -1899,12 +2204,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: isFocused ? Colors.black : Colors.white,
-                fontSize: 14,
-                fontWeight: isFocused ? FontWeight.w800 : FontWeight.w600,
+                fontSize: 15,
+                fontWeight: playing || isFocused ? FontWeight.w600 : FontWeight.w500,
                 height: 1.2,
               ),
             ),
           ),
+          if (playing) ...[
+            const SizedBox(width: 8),
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: isFocused ? Colors.black : Colors.white,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ],
         ],
       ),
     );

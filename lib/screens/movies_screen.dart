@@ -22,6 +22,7 @@ import 'package:liquid_pull_to_refresh/liquid_pull_to_refresh.dart';
 import '../l10n/app_localizations.dart';
 import '../utils/category_row_focus_helper.dart';
 import '../utils/category_order_utils.dart';
+import '../utils/genre_sections.dart';
 
 class MoviesScreen extends StatefulWidget {
   const MoviesScreen({super.key});
@@ -101,13 +102,17 @@ class _MoviesScreenState extends State<MoviesScreen> {
                   child: HeroSlideshow(
                     items: provider.trendingMovies.take(5).toList(),
                     isMobile: isMobile,
+                    cinema: isMobile,
                     onTap: (movie) => _openMovieDetail(movie),
                   ),
                 ),
 
               SliverPadding(
-                padding: EdgeInsets.symmetric(
-                  vertical: isMobile ? 20 : 40,
+                padding: EdgeInsets.fromLTRB(
+                  0,
+                  isMobile ? 16 : 40,
+                  0,
+                  isMobile ? 110 : 40,
                 ),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate(
@@ -172,6 +177,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
       widgets.add(ContinueWatchingRow(
         items: continueWatching,
         isMobile: isMobile,
+        cinema: isMobile,
       ));
       widgets.add(const SizedBox(height: 8));
     }
@@ -210,7 +216,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
           if (items.isEmpty) return null;
           return _MovieRowConfig(
             rowId: 'xtream_$category',
-            title: category.toUpperCase(),
+            title: settings.layoutMode == 'mobile' ? category : category.toUpperCase(),
             items: items,
             prefix: 'xtream_${category.hashCode}',
           );
@@ -224,42 +230,18 @@ class _MoviesScreenState extends State<MoviesScreen> {
     SettingsProvider settings,
     AppLocalizations l10n,
   ) {
-    final configs = <_MovieRowConfig>[];
-    if (provider.kurdishMovies.isNotEmpty) {
-      configs.add(_MovieRowConfig(
-        rowId: 'kurdish',
-        title: l10n.translate('kurdish_subtitled').toUpperCase(),
-        items: provider.kurdishMovies,
-        prefix: 'kurdish_movie',
-        forceKurdish: true,
-      ));
-    }
-    configs.add(_MovieRowConfig(
-      rowId: 'trending',
-      title: l10n.translate('trending_movies').toUpperCase(),
-      items: provider.trendingMovies.skip(1).toList(),
-      prefix: 'trending',
-    ));
-    if (provider.animeMovies.isNotEmpty) {
-      configs.add(_MovieRowConfig(
-        rowId: 'anime',
-        title: l10n.translate('anime').toUpperCase(),
-        items: provider.animeMovies,
-        prefix: 'anime',
-      ));
-    }
-    configs.add(_MovieRowConfig(
-      rowId: 'popular',
-      title: '${l10n.translate('movies')} ${l10n.translate('featured')}'.toUpperCase(),
-      items: provider.popularMovies,
-      prefix: 'popular',
-    ));
-    configs.add(_MovieRowConfig(
-      rowId: 'now_playing',
-      title: l10n.translate('watch_now').toUpperCase(),
-      items: provider.nowPlayingMovies,
-      prefix: 'now_playing',
-    ));
+    final configs = [
+      for (final section in genreSections(provider.trendingMovies, (movie) {
+        if (movie.genreLabels.isNotEmpty) return movie.genreLabels;
+        return movie.genreNames;
+      }))
+        _MovieRowConfig(
+          rowId: section.id,
+          title: section.title,
+          items: section.items,
+          prefix: section.id,
+        ),
+    ];
     final filtered = configs.where((c) => c.items.isNotEmpty).toList();
     final orderedIds = settings.orderedCategoryIds(
       CategoryOrderSection.movies,
@@ -290,6 +272,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
             title: title,
             items: items,
             isMobile: isMobile,
+            cinema: isMobile,
           ),
         ),
       );
@@ -307,6 +290,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
 
     Widget buildRowContent(CategoryRowFocusView? focus) {
       final l10n = AppLocalizations.of(context);
+      final premium = isMobile;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -315,12 +299,14 @@ class _MoviesScreenState extends State<MoviesScreen> {
             child: Row(
               children: [
                 Container(
-                  width: 4,
-                  height: 24,
+                  width: premium ? 2 : 4,
+                  height: premium ? 18 : 24,
                   decoration: BoxDecoration(
                     color: AppTheme.primaryColor,
                     borderRadius: BorderRadius.circular(2),
-                    boxShadow: [BoxShadow(color: AppTheme.primaryColor.withOpacity(0.5), blurRadius: 8)],
+                    boxShadow: premium
+                        ? null
+                        : [BoxShadow(color: AppTheme.primaryColor.withOpacity(0.5), blurRadius: 8)],
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -329,11 +315,11 @@ class _MoviesScreenState extends State<MoviesScreen> {
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.0,
+                      fontSize: premium ? 22 : 18,
+                      fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+                      letterSpacing: premium ? 0.3 : 1.0,
                     ),
                   ),
                 ),
@@ -342,6 +328,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
                   SeeAllHeaderButton(
                     onTap: openSeeAll,
                     label: l10n.translate('see_all'),
+                    cinema: isMobile,
                   ),
                 ],
               ],
@@ -350,6 +337,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
           const SizedBox(height: 16),
           MediaRow(
             key: enableTvFocus ? _focusHelper.mediaKeyFor(rowId) : null,
+            cinema: isMobile,
             title: '',
             isLoading: false,
             isDimmed: focus?.isRowDimmed ?? false,
@@ -377,6 +365,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
               final movie = previewItems[index];
               return MediaCard(
                 id: '${prefix}_${movie.id}',
+                cinema: isMobile,
                 title: movie.title,
                 posterUrl: TmdbService.getPosterUrl(movie.posterPath),
                 rating: movie.ratingFormatted,

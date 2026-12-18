@@ -52,9 +52,9 @@ class _AppInfoScreenState extends State<AppInfoScreen> {
                       'WAVE',
                       style: TextStyle(
                         color: AppTheme.textPrimary,
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -1.0,
+                        fontSize: context.watch<SettingsProvider>().isPremiumInterface ? 40 : 32,
+                        fontWeight: context.watch<SettingsProvider>().isPremiumInterface ? FontWeight.w300 : FontWeight.w900,
+                        letterSpacing: context.watch<SettingsProvider>().isPremiumInterface ? 10 : -1.0,
                       ),
                     ),
                     const SizedBox(height: 8),

@@ -162,6 +162,10 @@ class IptvExoPlayerPlugin(
                 )
             }
 
+            "diagnosticSnapshot" -> {
+                result.success(manager?.diagnosticSnapshot() ?: emptyMap<String, Any?>())
+            }
+
             "dispose" -> {
                 disposeManager()
                 result.success(null)

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../config/app_theme.dart';
+import '../providers/settings_provider.dart';
 import '../models/wave_music_album.dart';
 import '../models/wave_music_artist.dart';
 import '../models/wave_music_playlist.dart';
@@ -157,6 +159,7 @@ class _ArtCard extends StatelessWidget {
       },
       child: Builder(builder: (context) {
         final focused = Focus.of(context).hasFocus;
+        final premium = context.watch<SettingsProvider>().isPremiumInterface;
         return GestureDetector(
           onTap: onTap,
           child: AnimatedContainer(
@@ -164,14 +167,14 @@ class _ArtCard extends StatelessWidget {
             width: width,
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(premium ? 22 : 10),
               border: Border.all(color: focused ? Colors.white : Colors.transparent, width: 2),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(circular ? 80 : 8),
+                  borderRadius: BorderRadius.circular(circular ? 80 : (premium ? 18 : 8)),
                   child: SizedBox(
                     width: width - 8,
                     height: width - 8,

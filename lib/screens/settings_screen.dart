@@ -172,6 +172,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (!settings.activationManaged) ...[
                 _buildContentSourceSection(settings, isMobile, l10n),
                 const SizedBox(height: 20),
+              ],
+              _buildCatalogProviderSection(settings, isMobile, l10n),
+              const SizedBox(height: 20),
+              if (!settings.activationManaged) ...[
                 _buildXtreamCredentialsSection(settings, isMobile, l10n),
                 const SizedBox(height: 20),
               ],
@@ -277,7 +281,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ]);
 
     if (!settings.activationManaged) {
-      entries.addAll([
+      entries.add(
         TvSettingsEntry(
           id: 'content_source',
           section: 'Content',
@@ -287,6 +291,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               : l10n.translate('live_wave_catalog'),
           icon: Icons.live_tv_rounded,
         ),
+      );
+    }
+    entries.add(
+      TvSettingsEntry(
+        id: 'catalog_provider',
+        section: 'Content',
+        title: l10n.translate('catalog_provider'),
+        subtitle: settings.isBeenarCatalog
+            ? l10n.translate('catalog_beenar')
+            : l10n.translate('catalog_kurdfilm'),
+        icon: Icons.movie_rounded,
+      ),
+    );
+    if (!settings.activationManaged) {
+      entries.add(
         TvSettingsEntry(
           id: 'xtream',
           section: 'Content',
@@ -296,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               : l10n.translate('xtream_login_subtitle'),
           icon: Icons.vpn_key_rounded,
         ),
-      ]);
+      );
     }
 
     entries.addAll([
@@ -340,6 +359,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return _buildTvCategoryOrderDetail();
       case 'content_source':
         return _buildTvContentSourceDetail(settings, l10n);
+      case 'catalog_provider':
+        return _buildTvCatalogProviderDetail(settings, l10n);
       case 'xtream':
         return _buildTvXtreamDetail(settings, l10n);
       case 'downloads':
@@ -509,34 +530,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // --- Legacy mobile / section builders below ---
 
+  String _settingsTitle(String title, bool premium) {
+    if (!premium) return title;
+    final letters = title.replaceAll(RegExp(r'[^A-Za-z]'), '');
+    if (letters.isEmpty || letters != letters.toUpperCase()) return title;
+    return title.split(' ').map((word) {
+      if (word.isEmpty || word == '&') return word;
+      if (word == 'TV') return 'TV';
+      final lower = word.toLowerCase();
+      return '${lower[0].toUpperCase()}${lower.substring(1)}';
+    }).join(' ');
+  }
+
   Widget _buildModernHeader(bool isMobile, AppLocalizations l10n) {
+    final settings = context.watch<SettingsProvider>();
+    final premium = settings.layoutMode == 'mobile' || settings.isPremiumInterface;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
             Container(
-              width: 24,
-              height: 3,
+              width: premium ? 18 : 24,
+              height: premium ? 2 : 3,
               decoration: BoxDecoration(
                 color: AppTheme.primaryColor,
                 borderRadius: BorderRadius.circular(2),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppTheme.primaryColor.withOpacity(0.5),
-                    blurRadius: 8,
-                  )
-                ],
+                boxShadow: premium
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: AppTheme.primaryColor.withOpacity(0.5),
+                          blurRadius: 8,
+                        )
+                      ],
               ),
             ),
             const SizedBox(width: 10),
             Text(
-              l10n.translate('configuration'),
+              _settingsTitle(l10n.translate('configuration'), premium),
               style: TextStyle(
                 color: AppTheme.primaryColor,
-                fontSize: 10,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 2.0,
+                fontSize: premium ? 12 : 10,
+                fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+                letterSpacing: premium ? 0.6 : 2.0,
               ),
             ),
           ],
@@ -546,9 +583,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           l10n.translate('settings'),
           style: TextStyle(
             color: AppTheme.textPrimary,
-            fontSize: isMobile ? 28 : 32,
-            fontWeight: FontWeight.w900,
-            letterSpacing: -1.0,
+            fontSize: premium ? (isMobile ? 36 : 40) : (isMobile ? 28 : 32),
+            fontWeight: premium ? FontWeight.w300 : FontWeight.w900,
+            letterSpacing: premium ? 0.2 : -1.0,
             height: 1.0,
           ),
         ),
@@ -595,6 +632,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (val) => settings.setLanguage(val!),
             ),
           ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCatalogProviderSection(SettingsProvider settings, bool isMobile, AppLocalizations l10n) {
+    return _buildPremiumSection(
+      isMobile: isMobile,
+      icon: Icons.movie_rounded,
+      title: l10n.translate('catalog_provider'),
+      subtitle: l10n.translate('catalog_provider_subtitle'),
+      children: [
+        _buildOptionsRow(
+          isMobile: isMobile,
+          children: [
+            _ModernRadioTile(
+              title: l10n.translate('catalog_kurdfilm'),
+              subtitle: l10n.translate('catalog_provider_subtitle'),
+              value: SettingsProvider.catalogProviderKurdFilm,
+              imageAsset: 'assets/kurdfilm_logo.jpg',
+              imageSize: 48,
+              forceMobile: isMobile,
+              groupValue: settings.catalogProvider,
+              onChanged: (val) => _switchCatalogProvider(settings, val!),
+            ),
+            _ModernRadioTile(
+              title: l10n.translate('catalog_beenar'),
+              subtitle: l10n.translate('catalog_provider_subtitle'),
+              value: SettingsProvider.catalogProviderBeenar,
+              imageAsset: 'assets/beenar_logo.png',
+              imageSize: 48,
+              forceMobile: isMobile,
+              groupValue: settings.catalogProvider,
+              onChanged: (val) => _switchCatalogProvider(settings, val!),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTvCatalogProviderDetail(SettingsProvider settings, AppLocalizations l10n) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TvSettingsDetailOption(
+          title: l10n.translate('catalog_kurdfilm'),
+          subtitle: l10n.translate('catalog_provider_subtitle'),
+          imageAsset: 'assets/kurdfilm_logo.jpg',
+          imageWidth: 36,
+          imageHeight: 36,
+          selected: settings.catalogProvider == SettingsProvider.catalogProviderKurdFilm,
+          onSelect: () => _switchCatalogProvider(settings, SettingsProvider.catalogProviderKurdFilm),
+        ),
+        TvSettingsDetailOption(
+          title: l10n.translate('catalog_beenar'),
+          subtitle: l10n.translate('catalog_provider_subtitle'),
+          imageAsset: 'assets/beenar_logo.png',
+          imageWidth: 36,
+          imageHeight: 36,
+          selected: settings.catalogProvider == SettingsProvider.catalogProviderBeenar,
+          onSelect: () => _switchCatalogProvider(settings, SettingsProvider.catalogProviderBeenar),
         ),
       ],
     );
@@ -924,6 +1023,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _switchCatalogProvider(SettingsProvider settings, String provider) async {
+    if (settings.catalogProvider == provider) return;
+    await settings.setCatalogProvider(provider);
+    if (!mounted) return;
+
+    final moviesProvider = Provider.of<MoviesProvider>(context, listen: false);
+    final tvShowsProvider = Provider.of<TvShowsProvider>(context, listen: false);
+    moviesProvider.setCatalogProvider(provider);
+    tvShowsProvider.setCatalogProvider(provider);
+
+    final l10n = AppLocalizations.of(context);
+    if (settings.isXtreamSource) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.translate('catalog_saved_xtream')),
+          backgroundColor: AppTheme.cardColor,
+        ),
+      );
+      return;
+    }
+
+    moviesProvider.reset();
+    tvShowsProvider.reset();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(l10n.translate('content_source_loading')),
+        duration: const Duration(seconds: 2),
+        backgroundColor: AppTheme.cardColor,
+      ),
+    );
+    try {
+      await Future.wait([
+        moviesProvider.fetchAllMovies(force: true),
+        tvShowsProvider.fetchAllTvShows(force: true),
+      ]);
+    } catch (_) {}
+    if (!mounted) return;
+    final failed = moviesProvider.status == MoviesStatus.error ||
+        tvShowsProvider.status == TvShowsStatus.error;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          failed
+              ? (moviesProvider.errorMessage ?? tvShowsProvider.errorMessage ?? l10n.translate('content_source_error'))
+              : l10n.translate('catalog_loaded'),
+        ),
+        backgroundColor: failed ? AppTheme.accentRed : AppTheme.primaryColor.withOpacity(0.9),
+      ),
+    );
+  }
+
   Future<void> _switchContentSource(SettingsProvider settings, String source, {bool force = false}) async {
     if (!force && settings.contentSource == source) return;
 
@@ -1128,7 +1278,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       decoration: BoxDecoration(
                         color: isFocused ? Colors.white.withOpacity(0.1) : AppTheme.cardColor.withOpacity(0.3),
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(isMobile ? 22 : 12),
                         border: Border.all(
                           color: isFocused ? Colors.white : Colors.white.withOpacity(0.05),
                           width: isFocused ? 3 : 1,
@@ -1141,17 +1291,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           )
                         ] : [],
                       ),
-                      child: const Row(
+                      child: Row(
                         children: [
-                          Icon(Icons.offline_pin_rounded, color: AppTheme.primaryColor),
-                          SizedBox(width: 12),
+                          const Icon(Icons.offline_pin_rounded, color: AppTheme.primaryColor),
+                          const SizedBox(width: 12),
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Text(
                                 'My Downloads',
-                                style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w900),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: isMobile ? FontWeight.w500 : FontWeight.w900,
+                                ),
                               ),
                               Text(
                                 'Watch offline media',
@@ -1208,7 +1362,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       decoration: BoxDecoration(
                         color: isFocused ? Colors.white.withOpacity(0.1) : AppTheme.cardColor.withOpacity(0.3),
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(isMobile ? 22 : 12),
                         border: Border.all(
                           color: isFocused ? Colors.white : Colors.white.withOpacity(0.05),
                           width: isFocused ? 3 : 1,
@@ -1221,17 +1375,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           )
                         ] : [],
                       ),
-                      child: const Row(
+                      child: Row(
                         children: [
-                          Icon(Icons.refresh_rounded, color: AppTheme.primaryColor),
-                          SizedBox(width: 12),
+                          const Icon(Icons.refresh_rounded, color: AppTheme.primaryColor),
+                          const SizedBox(width: 12),
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Text(
                                 'Check for Update',
-                                style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w900),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: isMobile ? FontWeight.w500 : FontWeight.w900,
+                                ),
                               ),
                               Text(
                                 'V 1.0.0 (Latest)',
@@ -1259,26 +1417,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String subtitle,
     required List<Widget> children
   }) {
+    final settings = context.watch<SettingsProvider>();
+    final premium = settings.layoutMode == 'mobile' || settings.isPremiumInterface;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 20),
+          padding: EdgeInsets.only(left: 4, bottom: premium ? 28 : 20),
           child: Row(
             children: [
+              if (!premium) ...[
               Icon(icon, color: AppTheme.textSecondary.withOpacity(0.5), size: 18),
               const SizedBox(width: 12),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      title,
+                      _settingsTitle(title, premium),
                       style: TextStyle(
                         color: AppTheme.textPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.0,
+                        fontSize: premium ? 22 : 13,
+                        fontWeight: premium ? FontWeight.w500 : FontWeight.w800,
+                        letterSpacing: premium ? 0.4 : 1.0,
                       ),
                     ),
                     Text(
@@ -1362,6 +1524,7 @@ class _ModernRadioTile extends StatefulWidget {
   final String groupValue;
   final IconData? icon;
   final String? imageAsset;
+  final double imageSize;
   final bool forceMobile;
   final bool autofocus;
   final Function(String?) onChanged;
@@ -1373,6 +1536,7 @@ class _ModernRadioTile extends StatefulWidget {
     required this.groupValue,
     this.icon,
     this.imageAsset,
+    this.imageSize = 36,
     this.forceMobile = false,
     this.autofocus = false,
     required this.onChanged,
@@ -1423,6 +1587,8 @@ class _ModernRadioTileState extends State<_ModernRadioTile> with SingleTickerPro
   Widget build(BuildContext context) {
     final isSelected = widget.value == widget.groupValue;
     final isMobile = widget.forceMobile;
+    final settings = context.watch<SettingsProvider>();
+    final premium = settings.layoutMode == 'mobile' || settings.isPremiumInterface;
     
     return Focus(
       autofocus: widget.autofocus,
@@ -1452,14 +1618,14 @@ class _ModernRadioTileState extends State<_ModernRadioTile> with SingleTickerPro
               maxWidth: isMobile ? double.infinity : 220,
               minWidth: 140,
             ),
-            height: 70,
+            height: premium ? 84 : 70,
             curve: Curves.easeOutCubic,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             decoration: BoxDecoration(
               color: isSelected
                   ? Colors.white
                   : (_isFocused ? Colors.white.withOpacity(0.1) : AppTheme.cardColor.withOpacity(0.3)),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(premium ? 22 : 12),
               border: Border.all(
                 color: isSelected
                     ? Colors.white
@@ -1488,8 +1654,8 @@ class _ModernRadioTileState extends State<_ModernRadioTile> with SingleTickerPro
               children: [
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 250),
-                  width: 36,
-                  height: 36,
+                  width: widget.imageSize,
+                  height: widget.imageSize,
                   decoration: BoxDecoration(
                     color: isSelected
                         ? Colors.black.withOpacity(0.06)

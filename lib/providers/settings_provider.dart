@@ -9,6 +9,8 @@ class SettingsProvider with ChangeNotifier {
   static const String keyLayoutMode = 'layout_mode';
   static const String keyLanguage = 'language';
   static const String keyContentSource = 'content_source';
+  static const String keyCatalogProvider = 'catalog_provider';
+  static const String keyInterfaceStyle = 'interface_style';
   static const String keyActivationManaged = 'activation_managed';
   static const String keyDeveloperMode = 'developer_mode_enabled';
 
@@ -20,10 +22,20 @@ class SettingsProvider with ChangeNotifier {
   static const String contentSourceFirestore = 'firestore';
   static const String contentSourceXtream = 'xtream';
 
+  /// Movies and TV shows on the Live Wave path. Independent of [contentSource].
+  static const String catalogProviderKurdFilm = 'kurdfilm';
+  static const String catalogProviderBeenar = 'beenar';
+
+  /// Premium is the refined interface. Classic restores the previous look.
+  static const String interfacePremium = 'premium';
+  static const String interfaceClassic = 'classic';
+
   String _preferredPlayer = 'internal';
   String _layoutMode = PlatformDetector.autoDetectLayout;
   String _language = 'en';
   String _contentSource = contentSourceFirestore;
+  String _catalogProvider = catalogProviderKurdFilm;
+  String _interfaceStyle = interfacePremium;
   bool _activationManaged = false;
   bool _developerModeEnabled = false;
 
@@ -33,8 +45,12 @@ class SettingsProvider with ChangeNotifier {
   String get layoutMode => _layoutMode;
   String get language => _language;
   String get contentSource => _contentSource;
+  String get catalogProvider => _catalogProvider;
   bool get activationManaged => _activationManaged;
   bool get isXtreamSource => _contentSource == contentSourceXtream;
+  bool get isBeenarCatalog => _catalogProvider == catalogProviderBeenar;
+  String get interfaceStyle => interfacePremium;
+  bool get isPremiumInterface => false;
   bool get isRtl => _language == 'ku';
   bool get developerModeEnabled => _developerModeEnabled;
 
@@ -55,6 +71,14 @@ class SettingsProvider with ChangeNotifier {
     _layoutMode = prefs.getString(keyLayoutMode) ?? PlatformDetector.autoDetectLayout;
     _language = prefs.getString(keyLanguage) ?? 'en';
     _contentSource = prefs.getString(keyContentSource) ?? contentSourceFirestore;
+    final catalog = prefs.getString(keyCatalogProvider);
+    _catalogProvider = catalog == catalogProviderBeenar
+        ? catalogProviderBeenar
+        : catalogProviderKurdFilm;
+    final interfaceStyle = prefs.getString(keyInterfaceStyle);
+    _interfaceStyle = interfaceStyle == interfaceClassic
+        ? interfaceClassic
+        : interfacePremium;
     _activationManaged = prefs.getBool(keyActivationManaged) ?? false;
     _developerModeEnabled = prefs.getBool(keyDeveloperMode) ?? false;
     _categoryOrderLiveTv = prefs.getStringList(CategoryOrderSection.liveTv.prefsKey) ?? [];
@@ -116,6 +140,16 @@ class SettingsProvider with ChangeNotifier {
     await prefs.setBool(keyActivationManaged, value);
   }
 
+  Future<void> setCatalogProvider(String provider) async {
+    if (provider != catalogProviderKurdFilm && provider != catalogProviderBeenar) {
+      return;
+    }
+    _catalogProvider = provider;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(keyCatalogProvider, provider);
+  }
+
   Future<void> setContentSource(String source) async {
     if (source != contentSourceFirestore && source != contentSourceXtream) {
       return;
@@ -124,6 +158,14 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(keyContentSource, source);
+  }
+
+  Future<void> setInterfaceStyle(String style) async {
+    if (style != interfacePremium && style != interfaceClassic) return;
+    _interfaceStyle = style;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(keyInterfaceStyle, style);
   }
 
   Future<void> setLanguage(String lang) async {

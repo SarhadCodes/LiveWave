@@ -11,18 +11,17 @@ import '../providers/tv_shows_provider.dart';
 import '../screens/movie_detail_screen.dart';
 import '../screens/tv_show_detail_screen.dart';
 import '../l10n/app_localizations.dart';
-import '../l10n/app_localizations.dart';
 
 class AppHeader extends StatefulWidget {
-  final String statusText;
   final bool showSurpriseMe;
   final String surpriseType; // 'movie' or 'tv'
+  final String title;
 
   const AppHeader({
     super.key,
-    this.statusText = 'GLOBAL STREAM OPTIMIZED',
     this.showSurpriseMe = false,
     this.surpriseType = 'movie',
+    this.title = 'WAVE',
   });
 
   @override
@@ -85,6 +84,7 @@ class _AppHeaderState extends State<AppHeader> {
   Widget build(BuildContext context) {
     final settings = Provider.of<SettingsProvider>(context);
     final isMobile = settings.layoutMode == 'mobile';
+    final premium = settings.isPremiumInterface;
 
     return Container(
       padding: EdgeInsets.symmetric(
@@ -95,30 +95,28 @@ class _AppHeaderState extends State<AppHeader> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            'WAVE',
+            widget.title,
             style: TextStyle(
               color: AppTheme.primaryColor,
-              fontSize: isMobile ? 18 : 16, // Reduced from 22
-              fontWeight: FontWeight.w900,
-              letterSpacing: 1.0,
+              fontSize: isMobile ? (premium ? 28 : 18) : 16,
+              fontWeight: premium ? FontWeight.w300 : FontWeight.w900,
+              letterSpacing: premium ? (settings.language == 'ku' ? 0 : 8) : 1.0,
             ),
           ),
           
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (widget.showSurpriseMe)
-                _buildSurpriseButton(context, isMobile)
-              else
-                _buildStatusIndicator(isMobile),
-                
-              const SizedBox(width: AppTheme.spacingL),
+              if (widget.showSurpriseMe) ...[
+                _buildSurpriseButton(context, isMobile),
+                const SizedBox(width: AppTheme.spacingL),
+              ],
               Text(
                 _timeString,
                 style: TextStyle(
-                  color: AppTheme.textPrimary,
+                  color: premium ? AppTheme.textSecondary : AppTheme.textPrimary,
                   fontSize: isMobile ? 12 : 13,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: premium ? FontWeight.w600 : FontWeight.w800,
                   letterSpacing: 0.5,
                 ),
               ),
@@ -186,37 +184,4 @@ class _AppHeaderState extends State<AppHeader> {
     );
   }
 
-  Widget _buildStatusIndicator(bool isMobile) {
-    final l10n = AppLocalizations.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 6,
-          height: 6,
-          decoration: BoxDecoration(
-            color: AppTheme.accentGreen,
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.accentGreen.withOpacity(0.5),
-                blurRadius: 4,
-                spreadRadius: 1,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          isMobile ? l10n.translate('online').toUpperCase() : l10n.translate('stream_optimized').toUpperCase(),
-          style: TextStyle(
-            color: AppTheme.textTertiary,
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
-          ),
-        ),
-      ],
-    );
-  }
 }

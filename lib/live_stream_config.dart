@@ -36,9 +36,15 @@ abstract final class LiveStreamConfig {
       return [trimmed, normalizeToHls(trimmed)];
     }
     if (trimmed.endsWith('.m3u8')) {
-      final tsVariant =
-          '${trimmed.substring(0, trimmed.length - 5)}ts';
-      return [trimmed, tsVariant];
+      final uri = Uri.tryParse(trimmed);
+      final lastSegment =
+          uri != null && uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
+      final isXtreamPattern = RegExp(r'^\d+\.m3u8$').hasMatch(lastSegment);
+      if (isXtreamPattern) {
+        final tsVariant = '${trimmed.substring(0, trimmed.length - 5)}.ts';
+        return [trimmed, tsVariant];
+      }
+      return [trimmed];
     }
     return [normalizeToHls(trimmed)];
   }

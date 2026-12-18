@@ -97,24 +97,25 @@ class _HomeScreenNewState extends State<HomeScreenNew> {
   }
 
   Widget _buildSectionTitle(String title, bool isMobile) {
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     return Row(
       children: [
         Container(
-          width: 4,
+          width: premium ? 2 : 4,
           height: isMobile ? 20 : 24,
           decoration: BoxDecoration(
-            color: AppTheme.accentRed,
+            color: premium ? Colors.white : AppTheme.accentRed,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
         const SizedBox(width: 12),
         Text(
-          title,
+          premium ? title : title.toUpperCase(),
           style: TextStyle(
             color: AppTheme.textPrimary,
-            fontSize: isMobile ? 16 : 18,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.5,
+            fontSize: premium ? (isMobile ? 20 : 22) : (isMobile ? 16 : 18),
+            fontWeight: premium ? FontWeight.w500 : FontWeight.w800,
+            letterSpacing: premium ? 0.4 : 0.5,
           ),
         ),
       ],
@@ -161,7 +162,7 @@ class _HomeScreenNewState extends State<HomeScreenNew> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildSectionTitle(l10n.translate('live_tv').toUpperCase(), isMobile),
+                        _buildSectionTitle(l10n.translate('live_tv'), isMobile),
                         const SizedBox(height: 16),
                         GridView.builder(
                           shrinkWrap: true,
@@ -197,7 +198,7 @@ class _HomeScreenNewState extends State<HomeScreenNew> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildSectionTitle(l10n.translate('movies').toUpperCase(), isMobile),
+                        _buildSectionTitle(l10n.translate('movies'), isMobile),
                         const SizedBox(height: 16),
                         GridView.builder(
                           shrinkWrap: true,
@@ -239,7 +240,7 @@ class _HomeScreenNewState extends State<HomeScreenNew> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildSectionTitle(l10n.translate('tv_shows').toUpperCase(), isMobile),
+                        _buildSectionTitle(l10n.translate('tv_shows'), isMobile),
                         const SizedBox(height: 16),
                         GridView.builder(
                           shrinkWrap: true,
@@ -281,23 +282,63 @@ class _HomeScreenNewState extends State<HomeScreenNew> {
                     history.continueWatching.isEmpty)
                   Center(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 80, horizontal: 40),
-                      child: Column(
-                        children: [
-                          Icon(Icons.favorite_border, size: 64, color: Colors.white.withOpacity(0.1)),
-                          const SizedBox(height: 20),
-                          Text(
-                            l10n.translate('no_favorites'),
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 18, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            l10n.translate('error_try_again'),
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: AppTheme.textTertiary, fontSize: 14),
-                          ),
-                        ],
-                      ),
+                      padding: EdgeInsets.symmetric(vertical: settings.isPremiumInterface ? 48 : 80, horizontal: 28),
+                      child: settings.isPremiumInterface
+                          ? Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 28),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF101012),
+                                borderRadius: BorderRadius.circular(28),
+                                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                              ),
+                              child: Column(
+                                children: [
+                                  Container(
+                                    width: 72,
+                                    height: 72,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+                                    ),
+                                    child: Icon(Icons.favorite_border, size: 28, color: Colors.white.withValues(alpha: 0.8)),
+                                  ),
+                                  const SizedBox(height: 22),
+                                  Text(
+                                    l10n.translate('no_favorites'),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 26,
+                                      fontWeight: FontWeight.w500,
+                                      letterSpacing: 0.2,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    l10n.translate('error_try_again'),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 14, height: 1.4),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : Column(
+                              children: [
+                                Icon(Icons.favorite_border, size: 64, color: Colors.white.withOpacity(0.1)),
+                                const SizedBox(height: 20),
+                                Text(
+                                  l10n.translate('no_favorites'),
+                                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 18, fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  l10n.translate('error_try_again'),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: AppTheme.textTertiary, fontSize: 14),
+                                ),
+                              ],
+                            ),
                     ),
                   ),
                 

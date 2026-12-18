@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/settings_provider.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../config/app_theme.dart';
@@ -11,12 +13,14 @@ import '../l10n/app_localizations.dart';
 class HeroSlideshow extends StatefulWidget {
   final List<dynamic> items;
   final bool isMobile;
+  final bool cinema;
   final Function(dynamic) onTap;
 
   const HeroSlideshow({
     super.key,
     required this.items,
     required this.isMobile,
+    this.cinema = false,
     required this.onTap,
   });
 
@@ -60,12 +64,26 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
 
+    final premium = widget.cinema || context.watch<SettingsProvider>().isPremiumInterface;
+    final inset = premium && widget.isMobile ? 12.0 : 0.0;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final height = !widget.isMobile
+        ? 240.0
+        : premium
+            ? (screenHeight * 0.46).clamp(340.0, 460.0)
+            : 280.0;
     final horizontalPadding = widget.isMobile ? AppTheme.spacingM : AppTheme.spacingXXL;
 
-    return Container(
-      height: widget.isMobile ? 280 : 240, // Further reduced TV height from 320 to 240
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, premium && widget.isMobile ? 8 : 0, inset, 0),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(premium && widget.isMobile ? 22 : 0),
+        child: SizedBox(
+      height: height,
       width: double.infinity,
       child: Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.hardEdge,
         children: [
           PageView.builder(
             controller: _pageController,
@@ -84,6 +102,7 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
                 rating: rating,
                 year: year,
                 isMobile: widget.isMobile,
+                cinema: premium,
                 horizontalPadding: horizontalPadding,
                 onTap: () => widget.onTap(item),
                 pageController: _pageController,
@@ -93,8 +112,9 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
           
           // Page Indicators
           Positioned(
-            bottom: 20,
-            right: horizontalPadding,
+            top: premium && widget.isMobile ? 14 : null,
+            bottom: premium && widget.isMobile ? null : 20,
+            right: premium && widget.isMobile ? 14 : horizontalPadding,
             child: Row(
               children: List.generate(
                 widget.items.length,
@@ -115,6 +135,8 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
           ),
         ],
       ),
+        ),
+      ),
     );
   }
 }
@@ -125,6 +147,7 @@ class _HeroSlide extends StatelessWidget {
   final String rating;
   final String year;
   final bool isMobile;
+  final bool cinema;
   final double horizontalPadding;
   final VoidCallback onTap;
   final PageController? pageController;
@@ -135,6 +158,7 @@ class _HeroSlide extends StatelessWidget {
     required this.rating,
     required this.year,
     required this.isMobile,
+    this.cinema = false,
     required this.horizontalPadding,
     required this.onTap,
     this.pageController,
@@ -182,8 +206,8 @@ class _HeroSlide extends StatelessWidget {
                   CachedNetworkImage(
                     imageUrl: TmdbService.getBackdropUrl(backdropPath),
                     fit: BoxFit.cover,
-                    alignment: Alignment.topCenter,
-                    memCacheHeight: 600,
+                    alignment: Alignment.center,
+                    memCacheHeight: 720,
                   )
                 else
                   Container(color: AppTheme.surfaceColor),
@@ -205,22 +229,22 @@ class _HeroSlide extends StatelessWidget {
                 Positioned(
                   left: horizontalPadding,
                   right: horizontalPadding,
-                  bottom: isMobile ? 40 : 20, // Further reduced from 30
+                  bottom: isMobile ? (cinema ? 22 : 40) : 20,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
-                          color: AppTheme.accentRed,
-                          borderRadius: BorderRadius.circular(4),
+                          color: cinema ? Colors.white : AppTheme.accentRed,
+                          borderRadius: BorderRadius.circular(cinema ? 20 : 4),
                         ),
                         child: Text(
                           AppLocalizations.of(context).translate('featured_badge'),
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: cinema ? Colors.black : Colors.white,
                             fontSize: 10,
-                            fontWeight: FontWeight.w900,
+                            fontWeight: cinema ? FontWeight.w600 : FontWeight.w900,
                             letterSpacing: 1.2,
                           ),
                         ),
@@ -230,8 +254,8 @@ class _HeroSlide extends StatelessWidget {
                         title,
                         style: TextStyle(
                           color: AppTheme.textPrimary,
-                          fontSize: isMobile ? 28 : 24, // Further reduced from 32
-                          fontWeight: FontWeight.w900,
+                          fontSize: isMobile ? (cinema ? 34 : 28) : 24,
+                          fontWeight: cinema ? FontWeight.w500 : FontWeight.w900,
                           height: 1.1,
                           letterSpacing: -1,
                         ),

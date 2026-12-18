@@ -9,15 +9,16 @@ import 'package:http/http.dart' as http;
 import 'dart:async';
 import 'dart:convert';
 import 'package:live_wave/config/app_theme.dart';
+import 'package:provider/provider.dart';
 import 'dart:io';
 
+import 'package:live_wave/models/playback_subtitle.dart';
 import 'package:live_wave/iptv_exo_player.dart';
 import 'package:live_wave/vod_player.dart';
 import 'package:live_wave/providers/watch_history_provider.dart';
 import 'package:live_wave/services/subtitle_service.dart';
 import 'package:live_wave/services/firestore_service.dart';
 import 'package:live_wave/utils/platform_detector.dart';
-import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class MediaCustomPlayerScreen extends StatefulWidget {
@@ -31,6 +32,13 @@ class MediaCustomPlayerScreen extends StatefulWidget {
   final int? releaseYear;
   final String? customUrl;
   final String? customSubtitleUrl;
+  final List<PlaybackSubtitle> customSubtitles;
+  /// KurdFilm catalogue id. Progress is stored against this, not an expiring URL.
+  final String? kurdFilmId;
+  /// Beenar playback ref. Progress is stored as beenar:// so resume can resolve a fresh stream.
+  final String? beenarPlaybackRef;
+  /// Optional HTTP headers for [customUrl] (e.g. KurdFilm Referer/UA).
+  final Map<String, String>? customHeaders;
   final String? posterPath;
   final String? backdropPath;
   final int? xtreamSeriesId;
@@ -47,6 +55,10 @@ class MediaCustomPlayerScreen extends StatefulWidget {
     this.releaseYear,
     this.customUrl,
     this.customSubtitleUrl,
+    this.customSubtitles = const [],
+    this.kurdFilmId,
+    this.beenarPlaybackRef,
+    this.customHeaders,
     this.posterPath,
     this.backdropPath,
     this.xtreamSeriesId,
@@ -74,6 +86,8 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
   bool _isPlaying = true;
   int _positionMs = 0;
   int _durationMs = 0;
+  bool _scrubbing = false;
+  int? _scrubMs;
   String? _videoUrl;
   String? _subtitleUrl;
 
@@ -82,6 +96,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
   SubtitleLine? _currentSubtitle;
   String _nextSubCountdown = '';
   bool _subtitleEnabled = true;
+  int _subtitleIndex = -1;
   double _subtitleSize = 22.0;
   double _subtitleBgOpacity = 0.0; 
   String _decoderMode = 'hardware';
@@ -249,7 +264,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     _markVod('tap ${widget.isMovie ? 'movie' : 'series'} ${widget.title}');
     if (widget.customUrl != null && widget.customUrl!.isNotEmpty) {
       _videoUrl = widget.customUrl;
-      _subtitleUrl = widget.customSubtitleUrl;
+      _subtitleUrl = widget.customSubtitles.isEmpty ? widget.customSubtitleUrl : null;
       _markVod('custom url');
       _onMediaFound();
       return;
@@ -574,6 +589,11 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
   }
 
   Future<void> _loadSubtitleFile() async {
+    if (widget.customSubtitles.isNotEmpty) {
+      final kurdish = widget.customSubtitles.indexWhere((t) => t.isKurdish);
+      await _selectSubtitle(kurdish >= 0 ? kurdish : 0);
+      return;
+    }
     if (_subtitleUrl != null && _subtitleUrl!.isNotEmpty) {
       setState(() => _statusMessage = 'DOWNLOADING KURDISH SUBS...');
       try {
@@ -609,6 +629,33 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     } catch (_) {}
   }
 
+  Future<void> _selectSubtitle(int index) async {
+    if (index < 0 || index >= widget.customSubtitles.length) {
+      if (!mounted) return;
+      setState(() {
+        _subtitleEnabled = false;
+        _subtitleIndex = -1;
+        _currentSubtitle = null;
+      });
+      return;
+    }
+    final track = widget.customSubtitles[index];
+    try {
+      final response = await http.get(Uri.parse(track.url), headers: track.headers);
+      if (response.statusCode != 200 || !mounted) return;
+      // Kurdish VTT is UTF-8. The response charset is often Latin-1, which
+      // would turn the Arabic script into mojibake if we used response.body.
+      final lines = SubtitleService.parseCueText(utf8.decode(response.bodyBytes, allowMalformed: true));
+      if (!mounted) return;
+      setState(() {
+        _allSubtitles = lines;
+        _subtitleEnabled = lines.isNotEmpty;
+        _subtitleIndex = index;
+        _currentSubtitle = null;
+      });
+    } catch (_) {}
+  }
+
   void _startPositionTimer() {
     _positionTimer?.cancel();
     _positionTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
@@ -617,7 +664,9 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
         final pos = await _exoPlayer!.getPosition();
         if (!mounted) return;
         setState(() {
-          _positionMs = (pos['position'] as num?)?.toInt() ?? _positionMs;
+          if (!_scrubbing) {
+            _positionMs = (pos['position'] as num?)?.toInt() ?? _positionMs;
+          }
           _durationMs = (pos['duration'] as num?)?.toInt() ?? _durationMs;
           _isPlaying = pos['isPlaying'] as bool? ?? _isPlaying;
         });
@@ -662,7 +711,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
       await _exoPlayer!.mountTextureAndAttachSurface();
       await _exoPlayer!.setVodSource(
         url,
-        headers: {'User-Agent': 'Mozilla/5.0'},
+        headers: widget.customHeaders ?? const {'User-Agent': 'Mozilla/5.0'},
         subtitleUrl: _subtitleUrl,
       );
       _exoPlayer!.applyAspectRatio(modeIndex: _aspectRatioIndex);
@@ -723,10 +772,13 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
       backdropPath: widget.backdropPath ?? '',
       tmdbId: widget.tmdbId,
       xtreamSeriesId: widget.xtreamSeriesId,
-      streamUrl: (widget.customUrl != null &&
-              !widget.customUrl!.startsWith('file:'))
-          ? widget.customUrl
-          : null,
+      streamUrl: widget.kurdFilmId != null && widget.kurdFilmId!.isNotEmpty
+          ? 'kurdfilm://${widget.kurdFilmId}'
+          : widget.beenarPlaybackRef != null && widget.beenarPlaybackRef!.isNotEmpty
+              ? 'beenar://${widget.beenarPlaybackRef}'
+              : (widget.customUrl != null && !widget.customUrl!.startsWith('file:'))
+                  ? widget.customUrl
+                  : null,
       season: widget.season,
       episode: widget.episode,
       episodeTitle: widget.isMovie ? null : widget.title,
@@ -748,6 +800,31 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
 
   void _seek(double value) {
     _exoPlayer?.seekTo(value.toInt());
+  }
+
+  int get _shownPositionMs => _scrubbing ? (_scrubMs ?? _positionMs) : _positionMs;
+
+  void _beginScrub(double value) {
+    _hideTimer?.cancel();
+    setState(() {
+      _scrubbing = true;
+      _scrubMs = value.round();
+    });
+  }
+
+  void _updateScrub(double value) {
+    setState(() => _scrubMs = value.round());
+  }
+
+  void _endScrub(double value) {
+    final target = value.round();
+    setState(() {
+      _scrubbing = false;
+      _scrubMs = null;
+      _positionMs = target;
+    });
+    _exoPlayer?.seekTo(target);
+    _startHideTimer();
   }
 
   @override
@@ -854,9 +931,24 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const CircularProgressIndicator(color: AppTheme.primaryColor),
-                      const SizedBox(height: 24),
-                      Text(_statusMessage.toUpperCase(), style: const TextStyle(color: Colors.white70, letterSpacing: 2)),
+                      const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        _statusMessage,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.62),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -864,7 +956,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                   child: Align(
                     alignment: Alignment.topLeft,
                     child: IconButton(
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
                       onPressed: _cancelSearchAndLeave,
                     ),
                   ),
@@ -1004,68 +1096,38 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
             child: GestureDetector(
               onTap: () {},
               child: Container(
-                width: 340,
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1A1A1A),
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(20),
-                    bottomLeft: Radius.circular(20),
-                  ),
+                width: 420,
+                margin: const EdgeInsets.fromLTRB(0, 18, 18, 18),
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height - 36,
                 ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-                        decoration: BoxDecoration(
-                          border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
-                        ),
-                        child: const Row(
+                decoration: BoxDecoration(
+                  color: const Color(0xF2161618),
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Icon(Icons.subtitles_rounded, color: Colors.white70, size: 22),
-                            SizedBox(width: 12),
-                            Text('Subtitle Sync', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
+                            _buildSheetHeader('Picture', 'Sync and frame'),
+                            _buildDelayControl(),
+                            _choicePills(
+                              label: 'ASPECT',
+                              options: _aspectLabels,
+                              selected: _tempAspectRatioIndex,
+                              onSelected: (index) => setState(() => _tempAspectRatioIndex = index),
+                              onBack: _closeSyncSettings,
+                            ),
                           ],
                         ),
                       ),
-                      _buildSettingRow(
-                        icon: Icons.timer_rounded,
-                        label: 'Sync Delay',
-                        value: '${_tempDelay >= 0 ? '+' : ''}${_tempDelay.toStringAsFixed(1)}s',
-                        onLeft: () { if (_tempDelay > -10.0) setState(() => _tempDelay -= 0.5); },
-                        onRight: () { if (_tempDelay < 10.0) setState(() => _tempDelay += 0.5); },
-                        focusNode: _firstSyncRowFocusNode,
-                        onBack: _closeSyncSettings,
-                      ),
-                      _buildClickableRow(
-                        icon: Icons.refresh_rounded,
-                        label: 'Reset Delay Now',
-                        onTap: () => setState(() => _tempDelay = 0.0),
-                        onBack: _closeSyncSettings,
-                      ),
-                      _buildSettingRow(
-                        icon: Icons.aspect_ratio_rounded,
-                        label: 'Aspect Ratio',
-                        value: _aspectLabels[_tempAspectRatioIndex],
-                        onLeft: () { if (_tempAspectRatioIndex > 0) setState(() => _tempAspectRatioIndex--); },
-                        onRight: () { if (_tempAspectRatioIndex < _aspectLabels.length - 1) setState(() => _tempAspectRatioIndex++); },
-                        onBack: _closeSyncSettings,
-                      ),
-                      Container(height: 1, margin: const EdgeInsets.symmetric(horizontal: 20), color: Colors.white.withValues(alpha: 0.06)),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                        child: Row(
-                          children: [
-                            Expanded(child: _buildActionButton('Apply', const Color(0xFF2A2A2A), Colors.white70, _applySyncSettings, onBack: _closeSyncSettings)),
-                            const SizedBox(width: 12),
-                            Expanded(child: _buildActionButton('Cancel', const Color(0xFF2A2A2A), Colors.white70, _closeSyncSettings, onBack: _closeSyncSettings)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                    _buildSheetActions(_applySyncSettings, _closeSyncSettings),
+                  ],
                 ),
               ),
             ),
@@ -1088,62 +1150,72 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
             child: GestureDetector(
               onTap: () {},
               child: Container(
-                width: 340,
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1A1A1A),
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(20),
-                    bottomLeft: Radius.circular(20),
-                  ),
+                width: 420,
+                margin: const EdgeInsets.fromLTRB(0, 18, 18, 18),
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height - 36,
                 ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-                        decoration: BoxDecoration(
-                          border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
-                        ),
-                        child: const Row(
+                decoration: BoxDecoration(
+                  color: const Color(0xF2161618),
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Icon(Icons.tune, color: Colors.white70, size: 22),
-                            SizedBox(width: 12),
-                            Text('Settings', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
-                          ],
+                      _buildSheetHeader('Settings', 'Subtitles'),
+                      if (widget.customSubtitles.isNotEmpty) ...[
+                        _buildClickableRow(
+                          icon: Icons.subtitles_off,
+                          label: _subtitleEnabled ? 'Subtitles: On' : 'Subtitles: Off',
+                          onTap: () {
+                            if (_subtitleEnabled) {
+                              setState(() {
+                                _subtitleEnabled = false;
+                                _currentSubtitle = null;
+                              });
+                            } else if (_subtitleIndex >= 0) {
+                              setState(() => _subtitleEnabled = true);
+                            } else {
+                              final kurdish = widget.customSubtitles.indexWhere((t) => t.isKurdish);
+                              unawaited(_selectSubtitle(kurdish >= 0 ? kurdish : 0));
+                            }
+                          },
+                          onBack: _closeSettings,
                         ),
-                      ),
-                      _buildSettingRow(
-                        icon: Icons.text_fields,
-                        label: 'Text Size',
-                        value: _sizeLabels[_sizeValues.indexOf(_tempSize).clamp(0, 3)],
-                        onLeft: () { int i = _sizeValues.indexOf(_tempSize); if (i > 0) setState(() => _tempSize = _sizeValues[i - 1]); },
-                        onRight: () { int i = _sizeValues.indexOf(_tempSize); if (i < _sizeValues.length - 1) setState(() => _tempSize = _sizeValues[i + 1]); },
+                        for (var i = 0; i < widget.customSubtitles.length; i++)
+                          _buildClickableRow(
+                            icon: Icons.closed_caption,
+                            label: '${_subtitleIndex == i && _subtitleEnabled ? '● ' : ''}${widget.customSubtitles[i].label}',
+                            onTap: () => unawaited(_selectSubtitle(i)),
+                            onBack: _closeSettings,
+                          ),
+                      ],
+                      _choicePills(
+                        label: 'TEXT SIZE',
+                        options: _sizeLabels,
+                        selected: _sizeValues.indexOf(_tempSize).clamp(0, 3),
+                        onSelected: (index) => setState(() => _tempSize = _sizeValues[index]),
                         focusNode: _firstRowFocusNode,
                         onBack: _closeSettings,
                       ),
-                      _buildSettingRow(
-                        icon: Icons.format_color_fill,
-                        label: 'Background',
-                        value: _bgLabels[_bgValues.indexOf(_tempBg).clamp(0, 3)],
-                        onLeft: () { int i = _bgValues.indexOf(_tempBg); if (i > 0) setState(() => _tempBg = _bgValues[i - 1]); },
-                        onRight: () { int i = _bgValues.indexOf(_tempBg); if (i < _bgValues.length - 1) setState(() => _tempBg = _bgValues[i + 1]); },
+                      _choicePills(
+                        label: 'BACKGROUND',
+                        options: _bgLabels,
+                        selected: _bgValues.indexOf(_tempBg).clamp(0, 3),
+                        onSelected: (index) => setState(() => _tempBg = _bgValues[index]),
                         onBack: _closeSettings,
                       ),
-                      Container(height: 1, margin: const EdgeInsets.symmetric(horizontal: 20), color: Colors.white.withValues(alpha: 0.06)),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                        child: Row(
-                          children: [
-                            Expanded(child: _buildActionButton('Apply', const Color(0xFF2A2A2A), Colors.white70, _applySettings, onBack: _closeSettings)),
-                            const SizedBox(width: 12),
-                            Expanded(child: _buildActionButton('Cancel', const Color(0xFF2A2A2A), Colors.white70, _closeSettings, onBack: _closeSettings)),
                           ],
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                    _buildSheetActions(_applySettings, _closeSettings),
+                  ],
                 ),
               ),
             ),
@@ -1153,97 +1225,220 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     );
   }
 
-  Widget _buildSettingRow({
-    required IconData icon,
+  Widget _buildSheetHeader(String title, String eyebrow) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            eyebrow.toUpperCase(),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.42),
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 2.2,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 24,
+              fontWeight: FontWeight.w500,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSheetActions(VoidCallback onApply, VoidCallback onCancel) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+      child: Column(
+        children: [
+          _buildActionButton('Apply', Colors.white, Colors.black, onApply, onBack: onCancel, primary: true),
+          const SizedBox(height: 8),
+          _buildActionButton('Cancel', Colors.transparent, Colors.white70, onCancel, onBack: onCancel),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDelayControl() {
+    final label = '${_tempDelay >= 0 ? '+' : ''}${_tempDelay.toStringAsFixed(1)}s';
+    return Focus(
+      focusNode: _firstSyncRowFocusNode,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          if (_tempDelay > -10.0) setState(() => _tempDelay -= 0.5);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+          if (_tempDelay < 10.0) setState(() => _tempDelay += 0.5);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.escape ||
+            event.logicalKey == LogicalKeyboardKey.goBack ||
+            event.logicalKey == LogicalKeyboardKey.backspace) {
+          _closeSyncSettings();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(28, 18, 28, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'SYNC',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.42),
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 2.2,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                _stepButton(Icons.remove_rounded, () {
+                  if (_tempDelay > -10.0) setState(() => _tempDelay -= 0.5);
+                }),
+                Expanded(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 32,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                _stepButton(Icons.add_rounded, () {
+                  if (_tempDelay < 10.0) setState(() => _tempDelay += 0.5);
+                }),
+              ],
+            ),
+            Align(
+              alignment: Alignment.center,
+              child: TextButton(
+                onPressed: () => setState(() => _tempDelay = 0.0),
+                child: Text(
+                  'Reset',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _stepButton(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withValues(alpha: 0.08),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+        child: Icon(icon, color: Colors.white, size: 22),
+      ),
+    );
+  }
+
+  Widget _choicePills({
     required String label,
-    required String value,
-    required VoidCallback onLeft,
-    required VoidCallback onRight,
+    required List<String> options,
+    required int selected,
+    required ValueChanged<int> onSelected,
     required VoidCallback onBack,
     FocusNode? focusNode,
   }) {
     return Focus(
       focusNode: focusNode,
       onKeyEvent: (node, event) {
-        if (event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) { onLeft(); return KeyEventResult.handled; }
-          if (event.logicalKey == LogicalKeyboardKey.arrowRight) { onRight(); return KeyEventResult.handled; }
-          if (event.logicalKey == LogicalKeyboardKey.escape || event.logicalKey == LogicalKeyboardKey.goBack || event.logicalKey == LogicalKeyboardKey.backspace) {
-            onBack();
-            return KeyEventResult.handled;
-          }
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          if (selected > 0) onSelected(selected - 1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+          if (selected < options.length - 1) onSelected(selected + 1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.escape ||
+            event.logicalKey == LogicalKeyboardKey.goBack ||
+            event.logicalKey == LogicalKeyboardKey.backspace) {
+          onBack();
+          return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
       child: Builder(
         builder: (context) {
-          final hasFocus = Focus.of(context).hasFocus;
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: GestureDetector(
-              onTap: () => Focus.of(context).requestFocus(),
-              behavior: HitTestBehavior.opaque,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(
-                  color: hasFocus ? AppTheme.primaryColor.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.03),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: hasFocus ? AppTheme.primaryColor : Colors.white.withValues(alpha: 0.05),
-                    width: hasFocus ? 3.5 : 1.5, // Even thicker for absolute clarity
+          final focused = Focus.of(context).hasFocus;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.42),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 2.2,
                   ),
-                  boxShadow: hasFocus ? [
-                    BoxShadow(
-                      color: AppTheme.primaryColor.withValues(alpha: 0.3),
-                      blurRadius: 15,
-                      spreadRadius: 3,
-                    )
-                  ] : null,
                 ),
-                child: Row(
-                children: [
-                  Icon(icon, color: hasFocus ? AppTheme.primaryColor : Colors.white38, size: 20),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(label, style: TextStyle(
-                      color: hasFocus ? Colors.white : Colors.white70,
-                      fontSize: 15,
-                      fontWeight: hasFocus ? FontWeight.w600 : FontWeight.w400,
-                    )),
-                  ),
-                  // Touch-friendly controls
-                  GestureDetector(
-                    onTap: onLeft,
-                    behavior: HitTestBehavior.opaque,
-                    child: Padding(
-                      padding: const EdgeInsets.all(8.0),
-                      child: Icon(Icons.chevron_left, color: hasFocus ? Colors.white70 : Colors.white24, size: 20),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  GestureDetector(
-                    onTap: onRight,
-                    child: Text(value, style: TextStyle(
-                      color: hasFocus ? AppTheme.primaryColor : Colors.white54,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    )),
-                  ),
-                  const SizedBox(width: 4),
-                  GestureDetector(
-                    onTap: onRight,
-                    behavior: HitTestBehavior.opaque,
-                    child: Padding(
-                      padding: const EdgeInsets.all(8.0),
-                      child: Icon(Icons.chevron_right, color: hasFocus ? Colors.white70 : Colors.white24, size: 20),
-                    ),
-                  ),
-                ],
-              ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var i = 0; i < options.length; i++)
+                      GestureDetector(
+                        onTap: () => onSelected(i),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: i == selected ? Colors.white : Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: focused && i == selected ? Colors.white : Colors.transparent,
+                              width: focused && i == selected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Text(
+                            options[i],
+                            style: TextStyle(
+                              color: i == selected ? Colors.black : Colors.white.withValues(alpha: 0.82),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
-          ),
-        );
+          );
         },
       ),
     );
@@ -1286,19 +1481,8 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                 duration: const Duration(milliseconds: 150),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 decoration: BoxDecoration(
-                  color: hasFocus ? AppTheme.primaryColor.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.03),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: hasFocus ? AppTheme.primaryColor : Colors.white.withValues(alpha: 0.05),
-                    width: hasFocus ? 3.5 : 1.5,
-                  ),
-                  boxShadow: hasFocus ? [
-                    BoxShadow(
-                      color: AppTheme.primaryColor.withValues(alpha: 0.2),
-                      blurRadius: 12,
-                      spreadRadius: 2,
-                    )
-                  ] : null,
+                  color: hasFocus ? Colors.white.withValues(alpha: 0.1) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
                 ),
                 child: Row(
                   children: [
@@ -1312,14 +1496,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                       )),
                     ),
                     if (hasFocus)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primaryColor,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text('OK', style: TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.w900)),
-                      ),
+                      Icon(Icons.check_rounded, color: Colors.white.withValues(alpha: 0.8), size: 18),
                   ],
                 ),
               ),
@@ -1330,7 +1507,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     );
   }
 
-  Widget _buildActionButton(String text, Color bgColor, Color textColor, VoidCallback onPressed, {required VoidCallback onBack}) {
+  Widget _buildActionButton(String text, Color bgColor, Color textColor, VoidCallback onPressed, {required VoidCallback onBack, bool primary = false}) {
     return Focus(
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent && (event.logicalKey == LogicalKeyboardKey.select || event.logicalKey == LogicalKeyboardKey.enter)) {
@@ -1350,17 +1527,17 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
             onTap: onPressed,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(vertical: 12),
+              padding: const EdgeInsets.symmetric(vertical: 11),
               decoration: BoxDecoration(
-                color: hasFocus ? AppTheme.primaryColor : bgColor,
-                borderRadius: BorderRadius.circular(12),
-                border: hasFocus ? Border.all(color: Colors.white, width: 1.5) : Border.all(color: Colors.white12),
+                color: hasFocus || primary ? Colors.white : bgColor,
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Center(
                 child: Text(text, style: TextStyle(
-                  color: hasFocus ? Colors.black : textColor,
+                  color: hasFocus || primary ? Colors.black : textColor,
                   fontSize: 15,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.2,
                 )),
               ),
             ),
@@ -1487,15 +1664,21 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
             ),
             
             Positioned.fill(
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 300), 
-                opacity: _showControls ? 1.0 : 0.0,
-                child: Column(
-                  children: [
-                    _buildTopBar(), 
-                    const Spacer(), 
-                    _buildBottomBar()
-                  ]
+              child: IgnorePointer(
+                ignoring: !_showControls,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 280),
+                  curve: Curves.easeOut,
+                  opacity: _showControls ? 1.0 : 0.0,
+                  child: SafeArea(
+                  child: Column(
+                    children: [
+                      _buildTopBar(),
+                      const Spacer(),
+                      _buildBottomBar(),
+                    ],
+                  ),
+                ),
                 ),
               ),
             ),
@@ -1509,51 +1692,73 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
   }
 
   Widget _buildTopBar() {
+    final episodeLine = widget.seriesTitle == null
+        ? null
+        : 'Season ${widget.season ?? '-'}   ·   Episode ${widget.episode ?? '-'}';
     return FocusTraversalGroup(
       child: Container(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+        padding: const EdgeInsets.fromLTRB(18, 14, 28, 36),
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.topCenter, 
-            end: Alignment.bottomCenter, 
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
             colors: [
-              Colors.black.withValues(alpha: 0.8),
-              Colors.black.withValues(alpha: 0.3),
-              Colors.transparent
-            ]
-          )
+              Colors.black.withValues(alpha: 0.78),
+              Colors.black.withValues(alpha: 0.28),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.55, 1.0],
+          ),
         ),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            _buildFocusableButton(Icons.arrow_back_rounded, _confirmExit, size: 24),
-            const SizedBox(width: 20),
+            _buildFocusableButton(Icons.arrow_back_ios_new_rounded, _confirmExit, size: 16),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (widget.seriesTitle != null)
+                    Text(
+                      widget.seriesTitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.55),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.6,
+                      ),
+                    ),
                   Text(
-                    widget.title, 
-                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.5), 
-                    maxLines: 1, 
-                    overflow: TextOverflow.ellipsis
+                    widget.title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.15,
+                      height: 1.2,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  if (widget.seriesTitle != null) 
+                  if (episodeLine != null)
                     Padding(
-                      padding: const EdgeInsets.only(top: 4),
+                      padding: const EdgeInsets.only(top: 3),
                       child: Text(
-                        'S${widget.season} E${widget.episode} • ${widget.seriesTitle}', 
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 14, fontWeight: FontWeight.w500)
+                        episodeLine,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.46),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.4,
+                        ),
                       ),
                     ),
                 ],
               ),
-            ),
-            const SizedBox(width: 20),
-            Text(
-              "${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')}",
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.4), fontSize: 16, fontWeight: FontWeight.bold),
             ),
           ],
         ),
@@ -1564,17 +1769,18 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
   Widget _buildBottomBar() {
     return FocusTraversalGroup(
       child: Container(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        padding: const EdgeInsets.fromLTRB(28, 48, 28, 18),
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.bottomCenter, 
-            end: Alignment.topCenter, 
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
             colors: [
-              Colors.black.withValues(alpha: 0.9),
-              Colors.black.withValues(alpha: 0.4),
-              Colors.transparent
-            ]
-          )
+              Colors.black.withValues(alpha: 0.82),
+              Colors.black.withValues(alpha: 0.34),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.62, 1.0],
+          ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min, 
@@ -1584,8 +1790,14 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
               child: Row(
                 children: [
                   Text(
-                    _formatTime(_positionMs), 
-                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])
+                    _formatTime(_shownPositionMs),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.88),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.4,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1601,20 +1813,28 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                       child: Builder(
                         builder: (context) {
                           final hasFocus = Focus.of(context).hasFocus;
+                          final max = _durationMs <= 0 ? 1.0 : _durationMs.toDouble();
                           return SliderTheme(
                             data: SliderTheme.of(context).copyWith(
                               thumbColor: Colors.white,
-                              activeTrackColor: AppTheme.primaryColor,
-                              inactiveTrackColor: Colors.white.withValues(alpha: 0.2),
-                              overlayColor: AppTheme.primaryColor.withValues(alpha: 0.2),
-                              trackHeight: hasFocus ? 8 : 6, // Slightly taller for touch
-                              thumbShape: RoundSliderThumbShape(enabledThumbRadius: hasFocus ? 12 : 6),
+                              activeTrackColor: Colors.white,
+                              inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
+                              overlayColor: Colors.white.withValues(alpha: 0.1),
+                              trackHeight: hasFocus || _scrubbing ? 4 : 3,
+                              thumbShape: RoundSliderThumbShape(
+                                enabledThumbRadius: hasFocus || _scrubbing ? 9 : 7,
+                              ),
+                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 24),
+                              padding: const EdgeInsets.symmetric(vertical: 16),
                               trackShape: const RoundedRectSliderTrackShape(),
                             ),
                             child: Slider(
-                              value: _positionMs.toDouble().clamp(0, _durationMs <= 0 ? 0 : _durationMs.toDouble()), 
-                              max: _durationMs <= 0 ? 1.0 : _durationMs.toDouble(), 
-                              onChanged: _seek
+                              value: _shownPositionMs.toDouble().clamp(0, max),
+                              max: max,
+                              allowedInteraction: SliderInteraction.tapAndSlide,
+                              onChangeStart: _beginScrub,
+                              onChanged: _updateScrub,
+                              onChangeEnd: _endScrub,
                             ),
                           );
                         }
@@ -1623,35 +1843,42 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
                   ),
                   const SizedBox(width: 12),
                   Text(
-                    _formatTime(_durationMs), 
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 14, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])
+                    _formatTime(_durationMs),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.46),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.4,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Row(
                 children: [
-                  _buildFocusableButton(Icons.settings_outlined, _openSettings, size: 22, label: 'Settings'),
+                  _buildFocusableButton(Icons.tune_rounded, _openSettings, size: 18, label: 'Settings'),
                   const Spacer(),
-                  _buildFocusableButton(Icons.replay_10_rounded, () => _seek(_positionMs - 10000.0), size: 26),
-                  const SizedBox(width: 20),
+                  _buildFocusableButton(Icons.replay_10_rounded, () => _seek(_positionMs - 10000.0), size: 22),
+                  const SizedBox(width: 18),
                   _buildFocusableButton(
-                    _isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded, 
-                    _togglePlay, 
-                    focusNode: _playButtonFocusNode, 
-                    size: 48,
+                    _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    _togglePlay,
+                    focusNode: _playButtonFocusNode,
+                    size: 30,
+                    prominent: true,
                   ),
-                  const SizedBox(width: 20),
-                  _buildFocusableButton(Icons.forward_10_rounded, () => _seek(_positionMs + 10000.0), size: 26),
+                  const SizedBox(width: 18),
+                  _buildFocusableButton(Icons.forward_10_rounded, () => _seek(_positionMs + 10000.0), size: 22),
                   const Spacer(),
                   _buildFocusableButton(
-                    Icons.sync_rounded, 
-                    _openSyncSettings, 
-                    size: 22, 
-                    label: 'Sync'
+                    Icons.subtitles_rounded,
+                    _openSyncSettings,
+                    size: 18,
+                    label: 'Sync',
                   ),
                 ],
               ),
@@ -1662,7 +1889,14 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     );
   }
 
-  Widget _buildFocusableButton(IconData icon, VoidCallback onPressed, {FocusNode? focusNode, double size = 24, String? label}) {
+  Widget _buildFocusableButton(
+    IconData icon,
+    VoidCallback onPressed, {
+    FocusNode? focusNode,
+    double size = 24,
+    String? label,
+    bool prominent = false,
+  }) {
     return Focus(
       focusNode: focusNode,
       onKeyEvent: (node, event) {
@@ -1678,33 +1912,43 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
           return GestureDetector(
             onTap: onPressed,
             child: AnimatedScale(
-              scale: hasFocus ? 1.15 : 1.0,
-              duration: const Duration(milliseconds: 150),
+              scale: hasFocus ? 1.06 : 1.0,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                padding: const EdgeInsets.all(10),
+                duration: const Duration(milliseconds: 160),
+                padding: EdgeInsets.all(prominent ? 14 : 10),
                 decoration: BoxDecoration(
-                  color: hasFocus ? AppTheme.primaryColor.withValues(alpha: 0.15) : Colors.transparent,
+                  color: prominent
+                      ? Colors.white.withValues(alpha: hasFocus ? 0.2 : 0.12)
+                      : (hasFocus ? Colors.white.withValues(alpha: 0.1) : Colors.transparent),
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: hasFocus ? AppTheme.primaryColor : Colors.transparent,
-                    width: 2.0,
+                    color: hasFocus
+                        ? Colors.white
+                        : (prominent ? Colors.white.withValues(alpha: 0.28) : Colors.transparent),
+                    width: 1,
                   ),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      icon, 
-                      color: hasFocus ? Colors.white : Colors.white.withValues(alpha: 0.7), 
-                      size: size
+                      icon,
+                      color: Colors.white.withValues(alpha: hasFocus ? 1 : 0.82),
+                      size: size,
                     ),
-                    if (label != null && hasFocus) 
+                    if (label != null && hasFocus)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
-                          label.toUpperCase(), 
-                          style: TextStyle(color: AppTheme.primaryColor, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 0.5)
+                          label,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.8),
+                            fontSize: 9,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.6,
+                          ),
                         ),
                       ),
                   ],
@@ -1721,7 +1965,7 @@ class _MediaCustomPlayerScreenState extends State<MediaCustomPlayerScreen>
     _hideTimer?.cancel(); 
     if (!_isPlaying) return;
     _hideTimer = Timer(const Duration(seconds: 5), () { 
-      if (mounted && !_showSettings && !_showSyncSettings && _isPlaying) {
+      if (mounted && !_showSettings && !_showSyncSettings && _isPlaying && !_scrubbing) {
         setState(() => _showControls = false); 
         _mainUIFocusNode.requestFocus();
       } 

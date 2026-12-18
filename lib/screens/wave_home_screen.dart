@@ -69,6 +69,7 @@ class WaveHomeScreenState extends State<WaveHomeScreen> {
     final l10n = AppLocalizations.of(context);
     final music = context.watch<WaveMusicProvider>();
     final isMobile = context.watch<SettingsProvider>().layoutMode == 'mobile';
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     final tvNav = TvNavigationScope.maybeOf(context);
 
     return Scaffold(
@@ -84,7 +85,12 @@ class WaveHomeScreenState extends State<WaveHomeScreen> {
                   onTap: () => _openSection(music, WaveMusicTab.home),
                   child: Text(
                     l10n.translate('wave'),
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: isMobile ? 26 : 22, letterSpacing: 1),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: premium ? FontWeight.w300 : FontWeight.w900,
+                      fontSize: isMobile ? (premium ? 32 : 26) : 22,
+                      letterSpacing: premium ? 8 : 1,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -102,9 +108,24 @@ class WaveHomeScreenState extends State<WaveHomeScreen> {
                           prefixIcon: const Icon(Icons.search, color: Colors.white54),
                           isDense: true,
                           filled: true,
-                          fillColor: AppTheme.surfaceColor,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                          fillColor: premium ? const Color(0xFF101012) : AppTheme.surfaceColor,
+                          contentPadding: EdgeInsets.symmetric(vertical: premium ? 16 : 12),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(premium ? 20 : 12),
+                            borderSide: premium
+                                ? BorderSide(color: Colors.white.withValues(alpha: 0.12))
+                                : BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(premium ? 20 : 12),
+                            borderSide: premium
+                                ? BorderSide(color: Colors.white.withValues(alpha: 0.12))
+                                : BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(premium ? 20 : 12),
+                            borderSide: BorderSide(color: premium ? Colors.white54 : Colors.white24),
+                          ),
                         ),
                       ),
                     ),
@@ -289,14 +310,16 @@ class _HeaderIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     return IconButton(
       tooltip: tooltip,
       onPressed: onTap,
       icon: Icon(icon, color: selected ? Colors.black : Colors.white),
       style: IconButton.styleFrom(
-        backgroundColor: selected ? Colors.white : AppTheme.surfaceColor,
-        fixedSize: const Size(48, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        backgroundColor: selected ? Colors.white : (premium ? const Color(0xFF101012) : AppTheme.surfaceColor),
+        fixedSize: Size(premium ? 52 : 48, premium ? 52 : 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(premium ? 18 : 12)),
+        side: premium ? BorderSide(color: Colors.white.withValues(alpha: selected ? 0 : 0.12)) : null,
       ),
     );
   }

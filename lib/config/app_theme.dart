@@ -19,6 +19,7 @@ class AppTheme {
   static const Color accentRed = Color(0xFFE63946); // Muted red for live
   static const Color accentGreen = Color(0xFF2A9D8F); // Muted teal
   static const Color accentGold = Color(0xFFD4AF37); // Gold accent
+  static const Color accentCyan = Color(0xFF06AED5); // Muted cyan
   
   // Focus colors for TV - subtle white glow
   static const Color focusColor = Color(0xFFFFFFFF);
@@ -44,7 +45,12 @@ class AppTheme {
   // Dark theme configuration
   static ThemeData get darkTheme => darkThemeFor('en');
 
-  static ThemeData darkThemeFor(String language) {
+  static ThemeData darkThemeFor(String language, {bool premium = true}) {
+    return premium ? _premiumTheme(language) : _classicTheme(language);
+  }
+
+  /// The interface that shipped before the premium pass. Settings can restore it.
+  static ThemeData _classicTheme(String language) {
     final text = AppTypography.textTheme(
       language,
       primary: textPrimary,
@@ -92,6 +98,132 @@ class AppTheme {
       ),
       iconTheme: const IconThemeData(
         color: textPrimary,
+      ),
+    );
+  }
+
+  static ThemeData _premiumTheme(String language) {
+    const background = Color(0xFF070708);
+    const surface = Color(0xFF121214);
+    const card = Color(0xFF1A1A1D);
+    final text = AppTypography.textTheme(
+      language,
+      primary: textPrimary,
+      secondary: const Color(0xFFA7A7AD),
+      tertiary: const Color(0xFF6E6E74),
+    );
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(18));
+    return ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      fontFamily: AppTypography.fontFamily(language),
+      splashFactory: InkSparkle.splashFactory,
+      colorScheme: const ColorScheme.dark(
+        primary: primaryColor,
+        secondary: secondaryColor,
+        surface: surface,
+        error: accentRed,
+      ),
+      scaffoldBackgroundColor: background,
+      canvasColor: background,
+      dividerColor: Colors.white.withValues(alpha: 0.08),
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: false,
+        titleTextStyle: text.headlineSmall?.copyWith(
+          fontSize: 22,
+          fontWeight: FontWeight.w600,
+          letterSpacing: language == 'ku' ? 0 : 0.2,
+          color: textPrimary,
+        ),
+      ),
+      cardTheme: CardThemeData(
+        color: card,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: surface,
+        elevation: 0,
+        shape: shape,
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surface,
+        modalBackgroundColor: surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: card,
+        contentTextStyle: text.bodyMedium?.copyWith(color: textPrimary),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFF141416),
+        hintStyle: text.bodyMedium,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Colors.white, width: 1.2),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: card,
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        labelStyle: text.labelLarge?.copyWith(color: textPrimary),
+      ),
+      dividerTheme: DividerThemeData(
+        color: Colors.white.withValues(alpha: 0.08),
+        thickness: 1,
+        space: 1,
+      ),
+      progressIndicatorTheme: const ProgressIndicatorThemeData(color: primaryColor),
+      textTheme: text,
+      focusColor: focusColor,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: primaryColor,
+        selectionColor: primaryColor.withValues(alpha: 0.28),
+        selectionHandleColor: primaryColor,
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primaryColor,
+          foregroundColor: background,
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          textStyle: TextStyle(
+            fontWeight: FontWeight.w700,
+            letterSpacing: language == 'ku' ? 0 : 0.4,
+          ),
+        ),
+      ),
+      iconTheme: const IconThemeData(color: textPrimary),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+        },
       ),
     );
   }

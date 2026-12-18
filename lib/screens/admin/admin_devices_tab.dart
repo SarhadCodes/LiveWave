@@ -6,7 +6,9 @@ import '../../models/device_activation.dart';
 import '../../services/firestore_service.dart';
 
 class AdminDevicesTab extends StatefulWidget {
-  const AdminDevicesTab({super.key});
+  final String query;
+
+  const AdminDevicesTab({super.key, this.query = ''});
 
   @override
   AdminDevicesTabState createState() => AdminDevicesTabState();
@@ -211,7 +213,16 @@ class AdminDevicesTabState extends State<AdminDevicesTab> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (_devices.isEmpty) {
+    final q = widget.query.trim().toLowerCase();
+    final devices = q.isEmpty
+        ? _devices
+        : _devices.where((d) {
+            return d.macAddress.toLowerCase().contains(q) ||
+                (d.label ?? '').toLowerCase().contains(q) ||
+                (d.platform ?? '').toLowerCase().contains(q);
+          }).toList();
+
+    if (devices.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -219,7 +230,7 @@ class AdminDevicesTabState extends State<AdminDevicesTab> {
             Icon(Icons.devices_other_rounded, size: 64, color: Colors.white.withOpacity(0.1)),
             const SizedBox(height: 16),
             Text(
-              'No devices registered yet',
+              q.isEmpty ? 'No devices registered yet' : 'No matches',
               style: TextStyle(color: Colors.white.withOpacity(0.4)),
             ),
             const SizedBox(height: 8),
@@ -236,15 +247,15 @@ class AdminDevicesTabState extends State<AdminDevicesTab> {
 
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
-      itemCount: _devices.length,
+      itemCount: devices.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
-        final d = _devices[index];
+        final d = devices[index];
         final statusColor = _statusColor(d);
         return Container(
           decoration: BoxDecoration(
             color: AppTheme.cardColor,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(color: statusColor.withOpacity(0.35)),
           ),
           child: ListTile(

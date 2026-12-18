@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/settings_provider.dart';
 import 'package:flutter/services.dart';
 import '../widgets/channel_logo.dart';
 import '../models/channel.dart';
@@ -76,11 +78,13 @@ class _ChannelCardState extends State<ChannelCard> {
 
   Widget _buildCard() {
     final focused = _isFocused && widget.isTVMode;
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
+    final radius = premium ? 22.0 : AppTheme.radiusM;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppTheme.radiusM),
+        borderRadius: BorderRadius.circular(radius),
         border: Border.all(
           color: focused
               ? AppTheme.focusColor
@@ -109,7 +113,7 @@ class _ChannelCardState extends State<ChannelCard> {
               ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTheme.radiusM - 1),
+        borderRadius: BorderRadius.circular(radius - 1),
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -145,12 +149,17 @@ class _ChannelCardState extends State<ChannelCard> {
                   ),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 18, 10, 8),
+                  padding: EdgeInsets.fromLTRB(
+                    widget.isTVMode ? 10 : 8,
+                    widget.isTVMode ? 16 : 14,
+                    widget.isTVMode ? 10 : 8,
+                    widget.isTVMode ? 8 : 6,
+                  ),
                   child: Text(
                     widget.channel.name,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
-                      fontSize: 12,
+                      fontSize: widget.isTVMode ? 12 : 11,
                       fontWeight: FontWeight.w700,
                       height: 1.1,
                     ),
@@ -162,10 +171,10 @@ class _ChannelCardState extends State<ChannelCard> {
             ),
             if (widget.isFavorite)
               Positioned(
-                top: 8,
-                right: 8,
+                top: 6,
+                right: 6,
                 child: Container(
-                  padding: const EdgeInsets.all(3),
+                  padding: const EdgeInsets.all(2.5),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.65),
                     shape: BoxShape.circle,
@@ -173,7 +182,7 @@ class _ChannelCardState extends State<ChannelCard> {
                   child: const Icon(
                     Icons.favorite_rounded,
                     color: AppTheme.accentRed,
-                    size: 14,
+                    size: 12,
                   ),
                 ),
               ),

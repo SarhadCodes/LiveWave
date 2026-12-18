@@ -8,6 +8,7 @@ import '../providers/movies_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/tv_shows_provider.dart';
 import '../utils/category_order_utils.dart';
+import '../utils/genre_sections.dart';
 
 class CategoryOrderScreen extends StatefulWidget {
   const CategoryOrderScreen({super.key});
@@ -83,38 +84,13 @@ class _CategoryOrderScreenState extends State<CategoryOrderScreen>
           .toList();
     }
 
-    final items = <CategoryOrderItem>[];
-    if (provider.kurdishMovies.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'kurdish',
-        label: l10n.translate('kurdish_subtitled'),
-      ));
-    }
-    if (provider.trendingMovies.length > 1) {
-      items.add(CategoryOrderItem(
-        id: 'trending',
-        label: l10n.translate('trending_movies'),
-      ));
-    }
-    if (provider.animeMovies.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'anime',
-        label: l10n.translate('anime'),
-      ));
-    }
-    if (provider.popularMovies.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'popular',
-        label: '${l10n.translate('movies')} ${l10n.translate('featured')}',
-      ));
-    }
-    if (provider.nowPlayingMovies.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'now_playing',
-        label: l10n.translate('watch_now'),
-      ));
-    }
-    return items;
+    return [
+      for (final section in genreSections(provider.trendingMovies, (movie) {
+        if (movie.genreLabels.isNotEmpty) return movie.genreLabels;
+        return movie.genreNames;
+      }))
+        CategoryOrderItem(id: section.id, label: section.title),
+    ];
   }
 
   List<CategoryOrderItem> _defaultTvShowItems(
@@ -128,38 +104,13 @@ class _CategoryOrderScreenState extends State<CategoryOrderScreen>
           .toList();
     }
 
-    final items = <CategoryOrderItem>[];
-    if (provider.kurdishTvShows.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'kurdish',
-        label: l10n.translate('kurdish_subtitled'),
-      ));
-    }
-    if (provider.trendingTvShows.length > 1) {
-      items.add(CategoryOrderItem(
-        id: 'trending',
-        label: l10n.translate('trending_tv'),
-      ));
-    }
-    if (provider.animeTvShows.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'anime',
-        label: l10n.translate('anime'),
-      ));
-    }
-    if (provider.popularTvShows.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'popular',
-        label: '${l10n.translate('tv_shows')} ${l10n.translate('featured')}',
-      ));
-    }
-    if (provider.onTheAirTvShows.isNotEmpty) {
-      items.add(CategoryOrderItem(
-        id: 'on_the_air',
-        label: l10n.translate('watch_now'),
-      ));
-    }
-    return items;
+    return [
+      for (final section in genreSections(provider.trendingTvShows, (show) {
+        if (show.genreLabels.isNotEmpty) return show.genreLabels;
+        return show.genreNames;
+      }))
+        CategoryOrderItem(id: section.id, label: section.title),
+    ];
   }
 
   List<CategoryOrderItem> _itemsForSection(

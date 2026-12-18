@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import '../../services/firestore_service.dart';
+import '../../utils/channel_order.dart';
 import '../../config/app_theme.dart';
 import '../../widgets/channel_logo.dart';
 import 'admin_devices_tab.dart';
@@ -22,7 +23,9 @@ class AdminDashboardScreen extends StatefulWidget {
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _firestoreService = FirestoreService();
   final _devicesTabKey = GlobalKey<AdminDevicesTabState>();
+  final _searchController = TextEditingController();
   _AdminTab _activeTab = _AdminTab.movies;
+  String _query = '';
 
   // Media overrides state
   List<Map<String, dynamic>> _overrides = [];
@@ -35,6 +38,54 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void initState() {
     super.initState();
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  bool _matches(String query, List<String?> fields) {
+    if (query.isEmpty) return true;
+    final q = query.toLowerCase();
+    return fields.any((field) => (field ?? '').toLowerCase().contains(q));
+  }
+
+  List<String> _knownChannelValues(String field, List<String> extras) {
+    final byKey = <String, String>{};
+    void add(String raw) {
+      final value = raw.trim();
+      if (value.isEmpty) return;
+      byKey.putIfAbsent(value.toLowerCase(), () => value);
+    }
+
+    for (final extra in extras) {
+      add(extra);
+    }
+    for (final channel in _channels) {
+      add(channel[field]?.toString() ?? '');
+    }
+    final list = byKey.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  int _nextChannelOrder() {
+    var maxOrder = 0;
+    for (final channel in _channels) {
+      final order = parseChannelOrder(channel['order']);
+      if (order != null && order < 999 && order > maxOrder) maxOrder = order;
+    }
+    return maxOrder + 1;
+  }
+
+  String _matchOption(String value, List<String> options) {
+    final trimmed = value.trim();
+    for (final option in options) {
+      if (option.toLowerCase() == trimmed.toLowerCase()) return option;
+    }
+    return trimmed;
   }
 
   Future<void> _loadData() async {
@@ -147,9 +198,40 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final nameController     = TextEditingController(text: existing?['name'] ?? '');
     final streamController   = TextEditingController(text: existing?['stream'] ?? '');
     final logoController     = TextEditingController(text: existing?['logo'] ?? '');
-    final categoryController = TextEditingController(text: existing?['category'] ?? '');
-    final kCategoryController= TextEditingController(text: existing?['Kcategory'] ?? '');
-    final orderController    = TextEditingController(text: existing?['order']?.toString() ?? '');
+    final categoryController = TextEditingController();
+    final kCategoryController = TextEditingController();
+    final existingOrder = parseChannelOrder(existing?['order']);
+    final orderController = TextEditingController(
+      text: existingOrder?.toString() ?? '',
+    );
+    final categoryOptions = _knownChannelValues('category', const [
+      'News',
+      'Sports',
+      'Documentary',
+      'Entertainment',
+      'Kids',
+      'Movies',
+      'Music',
+      'General',
+    ]);
+    final kCategoryOptions = _knownChannelValues('Kcategory', const ['هەواڵ', 'وەرزش']);
+    var category = _matchOption(
+      (existing?['category'] ?? 'General').toString(),
+      categoryOptions,
+    );
+    var kCategory = _matchOption(
+      (existing?['Kcategory'] ?? '').toString(),
+      kCategoryOptions,
+    );
+    if (category.isNotEmpty && !categoryOptions.contains(category)) {
+      categoryOptions.add(category);
+      categoryOptions.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    }
+    if (kCategory.isNotEmpty && !kCategoryOptions.contains(kCategory)) {
+      kCategoryOptions.add(kCategory);
+    }
+    var customCategory = false;
+    var customKCategory = false;
     bool isActive = existing?['isActive'] ?? true;
     bool isLive   = existing?['isLive'] ?? true;
     bool isUploadingLogo = false;
@@ -160,10 +242,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.surfaceColor,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
           title: Text(
-            existing == null ? 'Add Channel' : 'Edit Channel',
-            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            existing == null ? 'Add channel' : 'Edit channel',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w500, fontSize: 22),
           ),
           content: SingleChildScrollView(
             child: Column(
@@ -263,8 +345,30 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   ),
                 ),
 
-                _buildField(categoryController, 'Category EN (e.g. Sports, Kids)'),
-                _buildField(kCategoryController, 'Kcategory (Kurdish, e.g. وەرزش)'),
+                _buildCategoryPicker(
+                  label: 'Category',
+                  value: category,
+                  options: categoryOptions,
+                  custom: customCategory,
+                  customController: categoryController,
+                  allowEmpty: false,
+                  onChanged: (value, custom) => setDialogState(() {
+                    customCategory = custom;
+                    if (!custom && value != null) category = value;
+                  }),
+                ),
+                _buildCategoryPicker(
+                  label: 'K category',
+                  value: kCategory,
+                  options: kCategoryOptions,
+                  custom: customKCategory,
+                  customController: kCategoryController,
+                  allowEmpty: true,
+                  onChanged: (value, custom) => setDialogState(() {
+                    customKCategory = custom;
+                    if (!custom) kCategory = value ?? '';
+                  }),
+                ),
                 _buildField(orderController, 'Order / Sort Number', keyboard: TextInputType.number),
                 const SizedBox(height: 8),
                 // isActive toggle
@@ -306,14 +410,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       _showSnack('Name and Stream URL are required');
                       return;
                     }
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    final typedOrder = orderController.text.trim();
+                    final parsedOrder = parseChannelOrder(typedOrder);
+                    if (typedOrder.isNotEmpty && parsedOrder == null) {
+                      _showSnack('Order must be a whole number');
+                      return;
+                    }
+                    final order = parsedOrder ?? existingOrder ?? _nextChannelOrder();
                     setSaveState(() => isSaving = true);
+                    final savedCategory = customCategory
+                        ? categoryController.text.trim()
+                        : category.trim();
+                    final savedKCategory = customKCategory
+                        ? kCategoryController.text.trim()
+                        : kCategory.trim();
                     final success = await _firestoreService.saveChannel({
                       'name':      nameController.text.trim(),
                       'stream':    streamController.text.trim(),
                       'logo':      logoController.text.trim(),
-                      'category':  categoryController.text.trim().isEmpty ? 'General' : categoryController.text.trim(),
-                      'Kcategory': kCategoryController.text.trim(),
-                      'order':     int.tryParse(orderController.text.trim()) ?? 999,
+                      'category':  savedCategory.isEmpty ? 'General' : savedCategory,
+                      'Kcategory': savedKCategory,
+                      'order':     order,
                       'isActive':  isActive,
                       'isLive':    isLive,
                     }, existingId: existingId);
@@ -348,33 +466,66 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF0A0A0A),
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        title: const Text('ADMIN PANEL', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2, fontSize: 18)),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: const Text('Admin', style: TextStyle(fontWeight: FontWeight.w500, fontSize: 22)),
         actions: [IconButton(onPressed: _loadData, icon: const Icon(Icons.refresh_rounded))],
       ),
       body: Column(
         children: [
-          // ── Tab Toggle ──
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _buildTab('🎬 MOVIES', _AdminTab.movies),
+                  _buildTab('Movies', _AdminTab.movies),
                   const SizedBox(width: 8),
-                  _buildTab('📺 TV SHOWS', _AdminTab.tvShows),
+                  _buildTab('TV Shows', _AdminTab.tvShows),
                   const SizedBox(width: 8),
-                  _buildTab('📡 CHANNELS', _AdminTab.channels),
+                  _buildTab('Channels', _AdminTab.channels),
                   const SizedBox(width: 8),
-                  _buildTab('📱 DEVICES', _AdminTab.devices),
+                  _buildTab('Devices', _AdminTab.devices),
                   const SizedBox(width: 8),
-                  _buildTab('📥 TELEGRAM', _AdminTab.telegram),
+                  _buildTab('Telegram', _AdminTab.telegram),
                 ],
               ),
             ),
           ),
-
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: TextField(
+              controller: _searchController,
+              style: const TextStyle(color: Colors.white),
+              onChanged: (value) => setState(() => _query = value.trim()),
+              decoration: InputDecoration(
+                hintText: 'Search',
+                hintStyle: const TextStyle(color: Colors.white38),
+                prefixIcon: const Icon(Icons.search_rounded, color: Colors.white54),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                        icon: const Icon(Icons.close_rounded, color: Colors.white54),
+                      ),
+                filled: true,
+                fillColor: Colors.white.withOpacity(0.06),
+                contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: BorderSide(color: Colors.white.withOpacity(0.08)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: const BorderSide(color: Colors.white38),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(height: 12),
 
           // ── Content ──
@@ -384,9 +535,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 : _activeTab == _AdminTab.channels
                     ? _buildChannelList()
                     : _activeTab == _AdminTab.devices
-                        ? AdminDevicesTab(key: _devicesTabKey)
+                        ? AdminDevicesTab(key: _devicesTabKey, query: _query)
                         : _activeTab == _AdminTab.telegram
-                            ? const AdminTelegramTab()
+                            ? AdminTelegramTab(query: _query)
                             : _buildOverrideList(),
           ),
         ],
@@ -399,7 +550,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               backgroundColor: AppTheme.primaryColor,
               foregroundColor: Colors.black,
               icon: const Icon(Icons.add),
-              label: const Text('ADD DEVICE', style: TextStyle(fontWeight: FontWeight.w900)),
+              label: const Text('Add device', style: TextStyle(fontWeight: FontWeight.w600)),
             )
           : FloatingActionButton.extended(
         onPressed: () => _activeTab == _AdminTab.channels
@@ -408,8 +559,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         backgroundColor: AppTheme.primaryColor,
         foregroundColor: Colors.black,
         icon: const Icon(Icons.add),
-        label: Text(_activeTab == _AdminTab.channels ? 'ADD CHANNEL' : 'ADD OVERRIDE',
-            style: const TextStyle(fontWeight: FontWeight.w900)),
+        label: Text(_activeTab == _AdminTab.channels ? 'Add channel' : 'Add override',
+            style: const TextStyle(fontWeight: FontWeight.w600)),
       ),
     );
   }
@@ -417,23 +568,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   // ─── Override List ──────────────────────────────────────────────────────────
 
   Widget _buildOverrideList() {
-    if (_overrides.isEmpty) {
+    final items = _overrides.where((item) => _matches(_query, [
+      item['title']?.toString(),
+      item['tmdbId']?.toString(),
+      item['mp4']?.toString(),
+    ])).toList();
+    if (items.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.movie_outlined, size: 64, color: Colors.white.withOpacity(0.1)),
             const SizedBox(height: 12),
-            const Text('No overrides yet', style: TextStyle(color: Colors.white38)),
+            Text(_query.isEmpty ? 'No overrides yet' : 'No matches', style: const TextStyle(color: Colors.white38)),
           ],
         ),
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: _overrides.length,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+      itemCount: items.length,
       itemBuilder: (context, index) {
-        final item = _overrides[index];
+        final item = items[index];
         return _buildOverrideCard(item);
       },
     );
@@ -444,7 +600,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: AppTheme.surfaceColor,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Colors.white10),
       ),
       child: ListTile(
@@ -490,24 +646,33 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   // ─── Channel List ───────────────────────────────────────────────────────────
 
   Widget _buildChannelList() {
-    if (_channels.isEmpty) {
+    final items = _channels.where((ch) => _matches(_query, [
+      ch['name']?.toString(),
+      ch['category']?.toString(),
+      ch['Kcategory']?.toString(),
+      ch['stream']?.toString(),
+    ])).toList();
+    if (items.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.live_tv_outlined, size: 64, color: Colors.white.withOpacity(0.1)),
             const SizedBox(height: 12),
-            const Text('No channels yet.\nTap + to add your first channel.',
-                style: TextStyle(color: Colors.white38), textAlign: TextAlign.center),
+            Text(
+              _query.isEmpty ? 'No channels yet.\nTap + to add your first channel.' : 'No matches',
+              style: const TextStyle(color: Colors.white38),
+              textAlign: TextAlign.center,
+            ),
           ],
         ),
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: _channels.length,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+      itemCount: items.length,
       itemBuilder: (context, index) {
-        final ch = _channels[index];
+        final ch = items[index];
         return _buildChannelCard(ch);
       },
     );
@@ -519,13 +684,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final categoryColor = AppTheme.getCategoryColor(category);
     final isActive = ch['isActive'] as bool? ?? true;
     final isLive   = ch['isLive'] as bool? ?? false;
-    final order    = ch['order']?.toString() ?? '-';
+    final order = parseChannelOrder(ch['order'])?.toString() ?? '-';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: isActive ? AppTheme.surfaceColor : Colors.white.withOpacity(0.03),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: isActive ? Colors.white10 : Colors.red.withOpacity(0.2)),
       ),
       child: ListTile(
@@ -624,18 +789,95 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       onTap: () { setState(() => _activeTab = tab); _loadData(); },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 18),
         decoration: BoxDecoration(
-          color: active ? AppTheme.primaryColor : Colors.white10,
-          borderRadius: BorderRadius.circular(10),
+          color: active ? Colors.white : Colors.white.withOpacity(0.06),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: active ? Colors.white : Colors.white24),
         ),
         child: Text(label,
             style: TextStyle(
-              color: active ? Colors.black : Colors.white60,
-              fontWeight: FontWeight.w900,
-              fontSize: 12,
-              letterSpacing: 0.5,
+              color: active ? Colors.black : Colors.white70,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              fontSize: 13,
             )),
+      ),
+    );
+  }
+
+  Widget _buildCategoryPicker({
+    required String label,
+    required String value,
+    required List<String> options,
+    required bool custom,
+    required TextEditingController customController,
+    required bool allowEmpty,
+    required void Function(String? value, bool custom) onChanged,
+  }) {
+    final choices = <String>[
+      if (allowEmpty) '',
+      ...options.where((option) => option.isNotEmpty),
+    ];
+    final selected = custom
+        ? '__new__'
+        : (choices.contains(value) ? value : (choices.isNotEmpty ? choices.first : '__new__'));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        children: [
+          DropdownButtonFormField<String>(
+            value: selected,
+            dropdownColor: const Color(0xFF1A1A1C),
+            style: const TextStyle(color: Colors.white),
+            decoration: InputDecoration(
+              labelText: label,
+              labelStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+              filled: true,
+              fillColor: Colors.white.withOpacity(0.05),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: const BorderSide(color: Colors.white12)),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: const BorderSide(color: Colors.white12)),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: const BorderSide(color: Colors.white38)),
+            ),
+            selectedItemBuilder: (context) => [
+              for (final option in choices)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    option.isEmpty ? 'None' : option,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('New…', style: TextStyle(color: Colors.white)),
+              ),
+            ],
+            items: [
+              ...choices.map((option) {
+                final highlighted = option == selected;
+                return DropdownMenuItem(
+                  value: option,
+                  child: Text(
+                    option.isEmpty ? 'None' : option,
+                    style: TextStyle(color: highlighted ? Colors.black : Colors.white),
+                  ),
+                );
+              }),
+              DropdownMenuItem(
+                value: '__new__',
+                child: Text(
+                  'New…',
+                  style: TextStyle(color: selected == '__new__' ? Colors.black : Colors.white),
+                ),
+              ),
+            ],
+            onChanged: (next) => onChanged(next == '__new__' ? null : next, next == '__new__'),
+          ),
+          if (custom) ...[
+            const SizedBox(height: 8),
+            _buildField(customController, 'New $label'),
+          ],
+        ],
       ),
     );
   }

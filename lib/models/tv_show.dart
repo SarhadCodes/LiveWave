@@ -8,11 +8,20 @@ class TvShow {
   final double voteAverage;
   final int voteCount;
   final List<int> genreIds;
+  final List<String> genreLabels;
   final double popularity;
+  /// Typical episode runtime in minutes when TMDB provides one.
+  final int runtimeMinutes;
   /// Xtream series id when loaded from IPTV catalog.
   final int? xtreamSeriesId;
   /// Xtream / M3U category name.
   final String? categoryName;
+  /// KurdFilm catalog id when sourced from KurdFilm.
+  final String? kurdFilmId;
+  /// Beenar catalog id when sourced from Beenar.
+  final String? beenarId;
+  /// Origin country when the catalogue provides one.
+  final String? country;
 
   TvShow({
     required this.id,
@@ -24,12 +33,21 @@ class TvShow {
     required this.voteAverage,
     required this.voteCount,
     required this.genreIds,
+    this.genreLabels = const [],
     required this.popularity,
+    this.runtimeMinutes = 0,
     this.xtreamSeriesId,
     this.categoryName,
+    this.kurdFilmId,
+    this.beenarId,
+    this.country,
   });
 
   bool get isXtream => xtreamSeriesId != null;
+  bool get isKurdFilm =>
+      categoryName == 'KurdFilm' || (kurdFilmId != null && kurdFilmId!.isNotEmpty);
+  bool get isBeenar =>
+      categoryName == 'Beenar' || (beenarId != null && beenarId!.isNotEmpty);
 
   factory TvShow.fromXtream({
     required int seriesId,
@@ -70,6 +88,55 @@ class TvShow {
       voteCount: json['vote_count'] ?? 0,
       genreIds: List<int>.from(json['genre_ids'] ?? []),
       popularity: (json['popularity'] ?? 0).toDouble(),
+    );
+  }
+
+  factory TvShow.fromKurdFilm(Map<String, dynamic> json) {
+    final release = (json['release_date'] ?? json['year'] ?? '').toString();
+    return TvShow(
+      id: json['tmdbId'] ?? (json['id'] is int ? -json['id'] : -1),
+      name: json['title'] ?? 'Untitled',
+      overview: json['overview'] ?? '',
+      posterPath: json['poster_path'] ?? '',
+      backdropPath: json['backdrop_path'] ?? json['poster_path'] ?? '',
+      firstAirDate: release.length == 4 ? '$release-01-01' : release,
+      voteAverage: (json['vote_average'] ?? 0).toDouble(),
+      voteCount: json['vote_count'] ?? 0,
+      genreIds: List<int>.from(json['genre_ids'] ?? []),
+      genreLabels: (json['genre_names'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
+      popularity: (json['popularity'] ?? 0).toDouble(),
+      runtimeMinutes: (json['runtime'] as num?)?.toInt() ?? 0,
+      categoryName: 'KurdFilm',
+      kurdFilmId: json['kurdFilmId']?.toString(),
+    );
+  }
+
+  factory TvShow.fromBeenar(Map<String, dynamic> json) {
+    final release = (json['release_date'] ?? json['year'] ?? '').toString();
+    return TvShow(
+      id: json['tmdbId'] ?? (json['id'] is int ? -json['id'] : -1),
+      name: json['title'] ?? 'Untitled',
+      overview: json['overview'] ?? '',
+      posterPath: json['poster_path'] ?? '',
+      backdropPath: json['backdrop_path'] ?? json['poster_path'] ?? '',
+      firstAirDate: release.length == 4 ? '$release-01-01' : release,
+      voteAverage: (json['vote_average'] ?? 0).toDouble(),
+      voteCount: json['vote_count'] ?? 0,
+      genreIds: List<int>.from(json['genre_ids'] ?? []),
+      genreLabels: (json['genre_names'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
+      popularity: (json['popularity'] ?? 0).toDouble(),
+      runtimeMinutes: (json['runtime'] as num?)?.toInt() ?? 0,
+      categoryName: 'Beenar',
+      beenarId: json['beenarId']?.toString(),
+      country: json['country']?.toString(),
     );
   }
 

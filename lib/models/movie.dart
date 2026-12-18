@@ -8,11 +8,20 @@ class Movie {
   final double voteAverage;
   final int voteCount;
   final List<int> genreIds;
+  final List<String> genreLabels;
   final double popularity;
+  /// Runtime in minutes when TMDB provides one.
+  final int runtimeMinutes;
   /// Direct play URL when loaded from Xtream Codes VOD or Telegram ingest.
   final String? streamUrl;
   /// Xtream / M3U category name.
   final String? categoryName;
+  /// KurdFilm catalog id when sourced from KurdFilm.
+  final String? kurdFilmId;
+  /// Beenar catalog id when sourced from Beenar.
+  final String? beenarId;
+  /// Origin country when the catalogue provides one.
+  final String? country;
 
   Movie({
     required this.id,
@@ -24,12 +33,21 @@ class Movie {
     required this.voteAverage,
     required this.voteCount,
     required this.genreIds,
+    this.genreLabels = const [],
     required this.popularity,
+    this.runtimeMinutes = 0,
     this.streamUrl,
     this.categoryName,
+    this.kurdFilmId,
+    this.beenarId,
+    this.country,
   });
 
   bool get isXtream => streamUrl != null && streamUrl!.isNotEmpty;
+  bool get isKurdFilm =>
+      categoryName == 'KurdFilm' || (kurdFilmId != null && kurdFilmId!.isNotEmpty);
+  bool get isBeenar =>
+      categoryName == 'Beenar' || (beenarId != null && beenarId!.isNotEmpty);
 
   factory Movie.fromXtream({
     required int streamId,
@@ -80,6 +98,55 @@ class Movie {
     );
   }
 
+  factory Movie.fromKurdFilm(Map<String, dynamic> json) {
+    final release = (json['release_date'] ?? json['year'] ?? '').toString();
+    return Movie(
+      id: json['tmdbId'] ?? (json['id'] is int ? -json['id'] : -1),
+      title: json['title'] ?? 'Untitled',
+      overview: json['overview'] ?? '',
+      posterPath: json['poster_path'] ?? '',
+      backdropPath: json['backdrop_path'] ?? json['poster_path'] ?? '',
+      releaseDate: release.length == 4 ? '$release-01-01' : release,
+      voteAverage: (json['vote_average'] ?? 0).toDouble(),
+      voteCount: json['vote_count'] ?? 0,
+      genreIds: List<int>.from(json['genre_ids'] ?? []),
+      genreLabels: (json['genre_names'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
+      popularity: (json['popularity'] ?? 0).toDouble(),
+      runtimeMinutes: (json['runtime'] as num?)?.toInt() ?? 0,
+      categoryName: 'KurdFilm',
+      kurdFilmId: json['kurdFilmId']?.toString(),
+    );
+  }
+
+  factory Movie.fromBeenar(Map<String, dynamic> json) {
+    final release = (json['release_date'] ?? json['year'] ?? '').toString();
+    return Movie(
+      id: json['tmdbId'] ?? (json['id'] is int ? -json['id'] : -1),
+      title: json['title'] ?? 'Untitled',
+      overview: json['overview'] ?? '',
+      posterPath: json['poster_path'] ?? '',
+      backdropPath: json['backdrop_path'] ?? json['poster_path'] ?? '',
+      releaseDate: release.length == 4 ? '$release-01-01' : release,
+      voteAverage: (json['vote_average'] ?? 0).toDouble(),
+      voteCount: json['vote_count'] ?? 0,
+      genreIds: List<int>.from(json['genre_ids'] ?? []),
+      genreLabels: (json['genre_names'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const [],
+      popularity: (json['popularity'] ?? 0).toDouble(),
+      runtimeMinutes: (json['runtime'] as num?)?.toInt() ?? 0,
+      categoryName: 'Beenar',
+      beenarId: json['beenarId']?.toString(),
+      country: json['country']?.toString(),
+    );
+  }
+
   factory Movie.fromJson(Map<String, dynamic> json) {
     return Movie(
       id: json['id'] ?? 0,
@@ -94,6 +161,7 @@ class Movie {
       popularity: (json['popularity'] ?? 0).toDouble(),
     );
   }
+
 
   Map<String, dynamic> toJson() {
     return {

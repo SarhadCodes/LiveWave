@@ -27,7 +27,6 @@ import '../widgets/tv_navigation_scope.dart';
 import 'dart:async';
 import '../utils/security_utils.dart';
 import '../screens/security_block_screen.dart';
-import '../services/update_service.dart';
 
 class AppNavigation extends StatefulWidget {
   const AppNavigation({super.key});
@@ -53,13 +52,6 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
       _ensureActivationReady();
       _preloadMediaCatalog();
       _focusSidebarOnTv();
-    });
-    
-    // Check for app update on startup
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) {
-        UpdateService.checkForUpdate(context);
-      }
     });
   }
 
@@ -88,8 +80,6 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
     if (!mounted) return;
     if (_selectedIndex == AppNavIndex.search) {
       _searchScreenKey.currentState?.focusSearchBar();
-    } else if (_selectedIndex == AppNavIndex.wave) {
-      _waveScreenKey.currentState?.focusPrimary();
     }
   }
 
@@ -112,6 +102,18 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
       default:
         return const HomeScreenNew();
     }
+  }
+
+  String _sectionTitle(SettingsProvider settings) {
+    final l10n = AppLocalizations.of(context);
+    final kurdish = settings.language == 'ku';
+    if (_selectedIndex == AppNavIndex.movies) {
+      return kurdish ? l10n.translate('movies') : 'MOVIES';
+    }
+    if (_selectedIndex == AppNavIndex.shows) {
+      return kurdish ? l10n.translate('tv_shows') : 'SERIES';
+    }
+    return 'WAVE';
   }
 
   Future<void> _showExitDialog() async {
@@ -169,7 +171,7 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
       movies.fetchAllMovies();
     } else if (index == AppNavIndex.shows && tvShows.status == TvShowsStatus.initial) {
       tvShows.fetchAllTvShows();
-    } else if (index == AppNavIndex.wave) {
+    } else if (index == AppNavIndex.home) {
       Provider.of<WaveMusicProvider>(context, listen: false).load();
     }
   }
@@ -321,18 +323,21 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
                         : TextDirection.ltr,
                     child: Row(
                       children: [
-                        Directionality(
-                          textDirection: settings.language == 'ku' 
-                              ? TextDirection.rtl 
-                              : TextDirection.ltr,
-                          child: NavigationSidebar(
-                            key: _sidebarKey,
-                            selectedIndex: _selectedIndex,
-                            onItemSelected: _onNavigationItemSelected,
+                        RepaintBoundary(
+                          child: Directionality(
+                            textDirection: settings.language == 'ku' 
+                                ? TextDirection.rtl 
+                                : TextDirection.ltr,
+                            child: NavigationSidebar(
+                              key: _sidebarKey,
+                              selectedIndex: _selectedIndex,
+                              onItemSelected: _onNavigationItemSelected,
+                            ),
                           ),
                         ),
                         Expanded(
-                          child: Directionality(
+                          child: RepaintBoundary(
+                            child: Directionality(
                             // Restore the user's language direction for content
                             textDirection: settings.language == 'ku' 
                                 ? TextDirection.rtl 
@@ -343,8 +348,11 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
                               focusPrimaryContent: _focusPrimaryContent,
                               child: Column(
                                 children: [
-                                  if (_selectedIndex != AppNavIndex.wave)
+                                  if (_selectedIndex != AppNavIndex.home &&
+                                      _selectedIndex != AppNavIndex.wave &&
+                                      _selectedIndex != AppNavIndex.live)
                                     AppHeader(
+                                      title: _sectionTitle(settings),
                                       showSurpriseMe: _selectedIndex == AppNavIndex.movies || _selectedIndex == AppNavIndex.shows,
                                       surpriseType: _selectedIndex == AppNavIndex.movies ? 'movie' : 'tv',
                                     ),
@@ -356,6 +364,7 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
                               ),
                             ),
                           ),
+                          ),
                         ),
                       ],
                     ),
@@ -365,12 +374,15 @@ class _AppNavigationState extends State<AppNavigation> with WidgetsBindingObserv
                   key: const ValueKey('mobile_layout'), // Key helps Flutter swap state
                   backgroundColor: AppTheme.backgroundColor,
                   extendBody: true,
-                  appBar: _selectedIndex == AppNavIndex.wave
+                  appBar: _selectedIndex == AppNavIndex.home ||
+                          _selectedIndex == AppNavIndex.wave ||
+                          _selectedIndex == AppNavIndex.live
                       ? null
                       : PreferredSize(
                     preferredSize: const Size.fromHeight(60),
                     child: SafeArea(
                       child: AppHeader(
+                        title: _sectionTitle(settings),
                         showSurpriseMe: _selectedIndex == AppNavIndex.movies || _selectedIndex == AppNavIndex.shows,
                         surpriseType: _selectedIndex == AppNavIndex.movies ? 'movie' : 'tv',
                       ),

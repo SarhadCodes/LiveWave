@@ -7,15 +7,20 @@ import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -53,6 +58,10 @@ internal class ExoPlayerManager(
 
     private var bufferingStartedAtMs: Long = 0L
     private var readyWithoutFrameRunnable: Runnable? = null
+    /** Experimental DLHD dembed path — soft stall recovery only. */
+    private var dlhdUnwrapMode = false
+    private var lastDlhdHardReloadAtMs: Long = 0L
+    private var dlhdConsecutiveErrors: Int = 0
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -70,7 +79,10 @@ internal class ExoPlayerManager(
             emit("stateChanged", mapOf("state" to name))
 
             when (state) {
-                Player.STATE_READY -> scheduleReadyWithoutFrameCheck()
+                Player.STATE_READY -> {
+                    dlhdConsecutiveErrors = 0
+                    scheduleReadyWithoutFrameCheck()
+                }
                 Player.STATE_BUFFERING -> {
                     if (bufferingStartedAtMs == 0L) {
                         bufferingStartedAtMs = System.currentTimeMillis()
@@ -80,6 +92,10 @@ internal class ExoPlayerManager(
                 Player.STATE_ENDED -> {
                     cancelReadyWithoutFrameCheck()
                     bufferingStartedAtMs = 0L
+                    // Live streams shouldn't end — soft recover first.
+                    if (dlhdUnwrapMode && lastMode == MODE_LIVE) {
+                        mainHandler.post { softReprepareDlhd("ended") }
+                    }
                 }
                 Player.STATE_IDLE -> {
                     cancelReadyWithoutFrameCheck()
@@ -91,12 +107,14 @@ internal class ExoPlayerManager(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 bufferingStartedAtMs = 0L
+                dlhdConsecutiveErrors = 0
                 emit("playing", emptyMap())
             }
         }
 
         override fun onRenderedFirstFrame() {
             firstFrameRendered = true
+            dlhdConsecutiveErrors = 0
             cancelReadyWithoutFrameCheck()
             log("First frame rendered")
             emit("firstFrameRendered", emptyMap())
@@ -117,8 +135,165 @@ internal class ExoPlayerManager(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            log("Player error: ${error.message}")
+            log("Player error: ${error.errorCodeName} ${error.message}")
+            if (dlhdUnwrapMode && lastMode == MODE_LIVE) {
+                dlhdConsecutiveErrors++
+                // Soft recover first — hard reload every error freezes for seconds.
+                mainHandler.post { recoverDlhdAfterError(error) }
+                // Only notify Flutter after repeated failures (avoid restart storms).
+                if (dlhdConsecutiveErrors >= 4) {
+                    emit("exception", mapOf("error" to (error.message ?: "playback_error")))
+                }
+                return
+            }
             emit("exception", mapOf("error" to (error.message ?: "playback_error")))
+        }
+    }
+
+    private var videoDecoderName: String? = null
+    private var audioDecoderName: String? = null
+    private var videoDecoderInitMs: Long? = null
+    private var droppedVideoFrames: Long = 0
+    private var lastAudioUnderrun: String? = null
+    private var lastRendererError: String? = null
+    private var lastDecoderFallback: String? = null
+
+    /** Observe-only. Does not change renderers, load control, or track selection. */
+    private val analyticsListener = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            val previous = videoDecoderName
+            videoDecoderName = decoderName
+            videoDecoderInitMs = initializationDurationMs
+            emit(
+                "videoDecoder",
+                mapOf(
+                    "name" to decoderName,
+                    "initMs" to initializationDurationMs,
+                ),
+            )
+            if (previous != null && previous != decoderName) {
+                lastDecoderFallback = "video: $previous -> $decoderName"
+                emit(
+                    "decoderFallback",
+                    mapOf(
+                        "kind" to "video",
+                        "from" to previous,
+                        "to" to decoderName,
+                    ),
+                )
+            }
+        }
+
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            val previous = audioDecoderName
+            audioDecoderName = decoderName
+            emit(
+                "audioDecoder",
+                mapOf(
+                    "name" to decoderName,
+                    "initMs" to initializationDurationMs,
+                ),
+            )
+            if (previous != null && previous != decoderName) {
+                lastDecoderFallback = "audio: $previous -> $decoderName"
+                emit(
+                    "decoderFallback",
+                    mapOf(
+                        "kind" to "audio",
+                        "from" to previous,
+                        "to" to decoderName,
+                    ),
+                )
+            }
+        }
+
+        override fun onDroppedVideoFrames(
+            eventTime: AnalyticsListener.EventTime,
+            droppedFrames: Int,
+            elapsedMs: Long,
+        ) {
+            droppedVideoFrames += droppedFrames.toLong()
+            emit(
+                "droppedFrames",
+                mapOf(
+                    "total" to droppedVideoFrames,
+                    "latest" to droppedFrames,
+                ),
+            )
+        }
+
+        override fun onAudioUnderrun(
+            eventTime: AnalyticsListener.EventTime,
+            bufferSize: Int,
+            bufferSizeMs: Long,
+            elapsedSinceLastFeedMs: Long,
+        ) {
+            lastAudioUnderrun =
+                "bufferSize=$bufferSize bufferMs=$bufferSizeMs elapsedMs=$elapsedSinceLastFeedMs"
+            emit("audioUnderrun", mapOf("detail" to lastAudioUnderrun))
+        }
+
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            emit(
+                "inputFormat",
+                mapOf(
+                    "kind" to "video",
+                    "mime" to format.sampleMimeType,
+                    "codecs" to format.codecs,
+                ),
+            )
+        }
+
+        override fun onAudioInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            emit(
+                "inputFormat",
+                mapOf(
+                    "kind" to "audio",
+                    "mime" to format.sampleMimeType,
+                    "codecs" to format.codecs,
+                ),
+            )
+        }
+
+        override fun onVideoCodecError(
+            eventTime: AnalyticsListener.EventTime,
+            videoCodecError: Exception,
+        ) {
+            lastRendererError = videoCodecError.message ?: videoCodecError.javaClass.simpleName
+            emit(
+                "rendererError",
+                mapOf("kind" to "video", "error" to lastRendererError),
+            )
+        }
+
+        override fun onAudioCodecError(
+            eventTime: AnalyticsListener.EventTime,
+            audioCodecError: Exception,
+        ) {
+            lastRendererError = audioCodecError.message ?: audioCodecError.javaClass.simpleName
+            Log.w(tag, "audio codec error", audioCodecError)
+            emit(
+                "rendererError",
+                mapOf("kind" to "audio", "error" to lastRendererError),
+            )
         }
     }
 
@@ -127,15 +302,31 @@ internal class ExoPlayerManager(
         emit("textureCreated", mapOf("textureId" to textureEntry.id()))
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50_000, 50_000, 1_500, 3_000)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            // Deep buffer absorbs slow DLHD unwrap latency.
+            .setBufferDurationsMs(40_000, 90_000, 3_500, 5_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(0, false)
             .build()
 
-        // Prefer hardware; fall back to software/FFmpeg when HW video decode fails (audio-only streams).
+        // Prefer hardware. Live MPEG audio (Layer I/II reported as audio/mpeg) is the
+        // exception: c2.android.mp3.decoder accepts the MIME, starts, then throws.
+        // Leaving that MIME with no platform decoder lets the bundled FFmpeg
+        // extension take the track. AAC and VOD keep the platform decoder.
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                if (bypassPlatformMpegAudioDecoder(lastMode, mimeType)) {
+                    log("Live MPEG audio uses the FFmpeg extension")
+                    emptyList()
+                } else {
+                    MediaCodecSelector.DEFAULT.getDecoderInfos(
+                        mimeType,
+                        requiresSecureDecoder,
+                        requiresTunnelingDecoder,
+                    )
+                }
+            }
 
         exoPlayer = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(DefaultTrackSelector(context))
@@ -143,6 +334,7 @@ internal class ExoPlayerManager(
             .build()
 
         exoPlayer.addListener(playerListener)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         // Surface is attached only after Flutter Texture is mounted (attachSurface).
         mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
     }
@@ -183,12 +375,17 @@ internal class ExoPlayerManager(
     }
 
     fun setLiveSource(url: String, headers: Map<String, String>?) {
+        resetDiagnostics()
         lastMode = MODE_LIVE
         lastUrl = url
         lastHeaders = headers
         lastSubtitleUrl = null
         firstFrameRendered = false
         bufferingStartedAtMs = 0L
+        dlhdConsecutiveErrors = 0
+        dlhdUnwrapMode = headers?.entries?.any {
+            it.key.equals(DlhdUnwrapInterceptor.HEADER, ignoreCase = true) && it.value == "1"
+        } == true
 
         if (!surfaceAttached) {
             log("setLiveSource deferred — surface not attached (will replay on attachSurface)")
@@ -196,10 +393,10 @@ internal class ExoPlayerManager(
         }
 
         val hlsUrl = normalizeToHls(url)
-        log("setLiveSource url=$url format=${liveFormatFor(url)}")
+        log("setLiveSource url=$url format=${liveFormatFor(url)} dlhd=$dlhdUnwrapMode")
         val mediaSource = when (liveFormatFor(url)) {
             LiveFormat.TS -> buildProgressiveTsMediaSource(url, headers)
-            LiveFormat.HLS -> buildHlsMediaSource(hlsUrl, headers)
+            LiveFormat.HLS -> buildHlsMediaSource(hlsUrl, headers, liveResilient = dlhdUnwrapMode)
         }
         startPlayback(mediaSource)
     }
@@ -215,6 +412,7 @@ internal class ExoPlayerManager(
     }
 
     fun setVodSource(url: String, headers: Map<String, String>?, subtitleUrl: String?) {
+        resetDiagnostics()
         lastMode = MODE_VOD
         lastUrl = url
         lastHeaders = headers
@@ -245,11 +443,43 @@ internal class ExoPlayerManager(
         log("prepare() fast switch")
     }
 
-    private fun buildHlsMediaSource(url: String, headers: Map<String, String>?): MediaSource {
+    private fun buildHlsMediaSource(
+        url: String,
+        headers: Map<String, String>?,
+        liveResilient: Boolean = false,
+    ): MediaSource {
         val okHttpFactory = createOkHttpFactory(url, headers)
-        return HlsMediaSource.Factory(okHttpFactory)
-            .setAllowChunklessPreparation(true)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+        val hlsExtractorFactory = DefaultHlsExtractorFactory(
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+            DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM,
+            /* exposeCea608WhenMissingDeclarations= */ true,
+        )
+        val factory = HlsMediaSource.Factory(okHttpFactory)
+            .setExtractorFactory(hlsExtractorFactory)
+            // Chunkless prep is enabled only for DLHD; general live streams (e.g. HEVC/MP2)
+            // must parse chunks so formats and tracks are detected properly.
+            .setAllowChunklessPreparation(liveResilient)
+        if (liveResilient) {
+            // Retry bad/unwrapped segments in-place — never escalate to a full
+            // source rebuild on the first failure.
+            factory.setLoadErrorHandlingPolicy(DlhdLoadErrorHandlingPolicy())
+        }
+        val itemBuilder = MediaItem.Builder().setUri(url)
+        if (liveResilient) {
+            // Stay well behind live edge so PNG unwrap latency doesn't underrun.
+            // Speed locked to 1.0 — catch-up seeks were freeze/play loops.
+            itemBuilder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(28_000)
+                    .setMinOffsetMs(12_000)
+                    .setMaxOffsetMs(90_000)
+                    .setMaxPlaybackSpeed(1.0f)
+                    .setMinPlaybackSpeed(1.0f)
+                    .build(),
+            )
+        }
+        return factory.createMediaSource(itemBuilder.build())
     }
 
     /** MPEG-TS progressive fallback for .ts live URLs (redirect/token providers). */
@@ -272,7 +502,19 @@ internal class ExoPlayerManager(
     ): OkHttpDataSource.Factory {
         val userAgent = headers?.get("User-Agent") ?: DEFAULT_USER_AGENT
         val props = buildRequestProperties(url, headers)
-        return OkHttpDataSource.Factory(SHARED_OK_HTTP)
+        val unwrap = props.keys.any { it.equals(DlhdUnwrapInterceptor.HEADER, ignoreCase = true) } &&
+            props.entries.any {
+                it.key.equals(DlhdUnwrapInterceptor.HEADER, ignoreCase = true) && it.value == "1"
+            }
+        // Never send the internal marker to the CDN.
+        props.keys.filter { it.equals(DlhdUnwrapInterceptor.HEADER, ignoreCase = true) }
+            .toList()
+            .forEach { props.remove(it) }
+        val client = if (unwrap) DLHD_UNWRAP_OK_HTTP else SHARED_OK_HTTP
+        if (unwrap) {
+            log("DLHD unwrap OkHttp enabled for ${url.take(80)}")
+        }
+        return OkHttpDataSource.Factory(client)
             .setUserAgent(userAgent)
             .setDefaultRequestProperties(props)
     }
@@ -282,9 +524,17 @@ internal class ExoPlayerManager(
         headers: Map<String, String>?,
         subtitleUrl: String?,
     ): MediaSource {
+        val looksLikeHls = url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("/v1/proxy", ignoreCase = true)
         val okHttpFactory = createOkHttpFactory(url, headers)
 
         val builder = MediaItem.Builder().setUri(url)
+        // Proxy HLS URLs do not end in .m3u8, so the default extractor sniff
+        // treats the playlist as an unknown container. Declare HLS so playlist
+        // and segment requests share this OkHttp factory and its headers.
+        if (looksLikeHls) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
         if (!subtitleUrl.isNullOrEmpty()) {
             builder.setSubtitleConfigurations(
                 listOf(
@@ -333,7 +583,11 @@ internal class ExoPlayerManager(
     /** Reattach surface without recreating ExoPlayer. */
     fun recoverSurface() {
         log("recoverSurface")
-        exoPlayer.clearVideoSurface()
+        try {
+            exoPlayer.stop()
+            exoPlayer.clearVideoSurface()
+        } catch (_: Exception) {
+        }
         surfaceAttached = false
         surface?.release()
         surface = null
@@ -345,6 +599,9 @@ internal class ExoPlayerManager(
         mainHandler.removeCallbacks(watchdogRunnable)
         cancelReadyWithoutFrameCheck()
         try {
+            exoPlayer.stop()
+            exoPlayer.clearVideoSurface()
+            exoPlayer.clearMediaItems()
             exoPlayer.release()
         } catch (_: Exception) {
         }
@@ -377,15 +634,64 @@ internal class ExoPlayerManager(
     }
 
     private fun checkWatchdog() {
-        if (bufferingStartedAtMs > 0L) {
-            val elapsed = System.currentTimeMillis() - bufferingStartedAtMs
-            if (elapsed >= STALL_BUFFERING_MS) {
-                log("Watchdog: buffering > ${STALL_BUFFERING_MS}ms — recover")
-                bufferingStartedAtMs = 0L
-                emit("stallDetected", mapOf("reason" to "buffering"))
-                recoverMediaSource()
-            }
+        if (bufferingStartedAtMs <= 0L) return
+        val elapsed = System.currentTimeMillis() - bufferingStartedAtMs
+        val stallMs = if (dlhdUnwrapMode) DLHD_STALL_BUFFERING_MS else STALL_BUFFERING_MS
+        if (elapsed < stallMs) return
+
+        log("Watchdog: buffering > ${stallMs}ms — recover (dlhd=$dlhdUnwrapMode)")
+        bufferingStartedAtMs = 0L
+        emit("stallDetected", mapOf("reason" to "buffering", "dlhd" to dlhdUnwrapMode))
+        if (dlhdUnwrapMode) {
+            // Soft reprepare first — hard reload clears the buffer and feels like a freeze.
+            softReprepareDlhd("stall")
+        } else {
+            recoverMediaSource()
         }
+    }
+
+    /** Soft recover first; hard reload only after repeated failures. */
+    private fun recoverDlhdAfterError(error: PlaybackException) {
+        bufferingStartedAtMs = 0L
+        if (dlhdConsecutiveErrors <= 2) {
+            softReprepareDlhd("player_error:${error.errorCodeName}")
+            return
+        }
+        maybeHardReloadDlhd("player_error")
+    }
+
+    /** Keep ExoPlayer instance; swap media source without a full reset when possible. */
+    private fun softReprepareDlhd(reason: String) {
+        log("DLHD soft reprepare after $reason (n=$dlhdConsecutiveErrors)")
+        try {
+            val url = lastUrl ?: run {
+                maybeHardReloadDlhd(reason)
+                return
+            }
+            val mediaSource = buildHlsMediaSource(
+                normalizeToHls(url),
+                lastHeaders,
+                liveResilient = true,
+            )
+            exoPlayer.setMediaSource(mediaSource, /* resetPosition= */ false)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } catch (e: Exception) {
+            log("DLHD soft recover failed: ${e.message}")
+            maybeHardReloadDlhd(reason)
+        }
+    }
+
+    /** Debounced hard reload — repeated recoveries clear the buffer and freeze. */
+    private fun maybeHardReloadDlhd(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDlhdHardReloadAtMs < DLHD_HARD_RELOAD_COOLDOWN_MS) {
+            log("DLHD $reason — reload skipped (cooldown)")
+            return
+        }
+        lastDlhdHardReloadAtMs = now
+        log("DLHD $reason — hard reload source")
+        recoverMediaSource()
     }
 
     private fun updateSurfaceBufferSize(width: Int, height: Int) {
@@ -395,6 +701,57 @@ internal class ExoPlayerManager(
         } catch (e: Exception) {
             log("setDefaultBufferSize failed: ${e.message}")
         }
+    }
+
+    fun diagnosticSnapshot(): Map<String, Any?> {
+        return try {
+            val video = exoPlayer.videoFormat
+            val audio = exoPlayer.audioFormat
+            val ahead = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+            mapOf(
+                "state" to stateName(exoPlayer.playbackState),
+                "isPlaying" to exoPlayer.isPlaying,
+                "speed" to exoPlayer.playbackParameters.speed,
+                "bufferAheadMs" to ahead,
+                "videoWidth" to exoPlayer.videoSize.width,
+                "videoHeight" to exoPlayer.videoSize.height,
+                "videoMime" to video?.sampleMimeType,
+                "videoCodecs" to video?.codecs,
+                "videoFrameRate" to metricFloat(video?.frameRate),
+                "videoBitrate" to metricInt(video?.bitrate),
+                "audioMime" to audio?.sampleMimeType,
+                "audioCodecs" to audio?.codecs,
+                "videoDecoder" to videoDecoderName,
+                "audioDecoder" to audioDecoderName,
+                "videoDecoderInitMs" to videoDecoderInitMs,
+                "droppedVideoFrames" to droppedVideoFrames,
+                "audioUnderrun" to lastAudioUnderrun,
+                "rendererError" to lastRendererError,
+                "decoderFallback" to lastDecoderFallback,
+            )
+        } catch (_: Exception) {
+            mapOf("error" to "snapshot_failed")
+        }
+    }
+
+    private fun resetDiagnostics() {
+        videoDecoderName = null
+        audioDecoderName = null
+        videoDecoderInitMs = null
+        droppedVideoFrames = 0
+        lastAudioUnderrun = null
+        lastRendererError = null
+        lastDecoderFallback = null
+    }
+
+    private fun metricInt(value: Int?): Int? {
+        if (value == null || value == Format.NO_VALUE || value < 0) return null
+        return value
+    }
+
+    private fun metricFloat(value: Float?): Float? {
+        if (value == null || value <= 0f) return null
+        return value
     }
 
     private fun emit(event: String, data: Map<String, Any?>) {
@@ -425,6 +782,9 @@ internal class ExoPlayerManager(
 
         private const val READY_FRAME_TIMEOUT_MS = 5_000L
         private const val STALL_BUFFERING_MS = 20_000L
+        /** Only treat as stall after a very long continuous buffer (unwrap is slow). */
+        private const val DLHD_STALL_BUFFERING_MS = 60_000L
+        private const val DLHD_HARD_RELOAD_COOLDOWN_MS = 40_000L
         private const val WATCHDOG_INTERVAL_MS = 5_000L
 
         val SHARED_OK_HTTP: OkHttpClient by lazy {
@@ -436,6 +796,33 @@ internal class ExoPlayerManager(
                 .followSslRedirects(true)
                 .retryOnConnectionFailure(true)
                 .build()
+        }
+
+        /** Experimental DLHD-only client — removable with DlhdUnwrapInterceptor. */
+        val DLHD_UNWRAP_OK_HTTP: OkHttpClient by lazy {
+            val dispatcher = okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 24
+            }
+            SHARED_OK_HTTP.newBuilder()
+                .dispatcher(dispatcher)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .addInterceptor(DlhdUnwrapInterceptor())
+                .build()
+        }
+
+        /**
+         * Live fMP4 audio with object type 0x6B is MPEG-1 Layer II, but Media3
+         * reports it as audio/mpeg. The platform MP3 decoder starts and then fails.
+         * VOD and every other MIME keep the platform decoder.
+         */
+        fun bypassPlatformMpegAudioDecoder(mode: String, mimeType: String?): Boolean {
+            if (mode != MODE_LIVE || mimeType == null) return false
+            return mimeType == MimeTypes.AUDIO_MPEG ||
+                mimeType == MimeTypes.AUDIO_MPEG_L1 ||
+                mimeType == MimeTypes.AUDIO_MPEG_L2
         }
 
         /** Live IPTV always uses HLS — normalize .ts URLs to .m3u8. */

@@ -77,11 +77,14 @@ class _AdSlideshowState extends State<AdSlideshow> {
 
     final settings = Provider.of<SettingsProvider>(context);
     final isMobile = settings.layoutMode == 'mobile';
-    final height = isMobile ? 220.0 : 280.0;
+    final premium = settings.isPremiumInterface;
+    final height = isMobile ? (premium ? 300.0 : 220.0) : (premium ? 360.0 : 280.0);
 
     final isKurdish = settings.language == 'ku';
 
-    return SizedBox(
+    return Padding(
+      padding: EdgeInsets.fromLTRB(premium ? 16 : 0, premium ? 8 : 0, premium ? 16 : 0, 0),
+      child: SizedBox(
       height: height,
       child: Stack(
         children: [
@@ -94,7 +97,7 @@ class _AdSlideshowState extends State<AdSlideshow> {
             },
             itemCount: widget.ads.length,
             itemBuilder: (context, index) {
-              return _buildAdSlide(widget.ads[index], isMobile, index, isKurdish, settings.language);
+              return _buildAdSlide(widget.ads[index], isMobile, index, isKurdish, settings.language, premium);
             },
           ),
           
@@ -107,10 +110,11 @@ class _AdSlideshowState extends State<AdSlideshow> {
             ),
         ],
       ),
+    ),
     );
   }
 
-  Widget _buildAdSlide(Ad ad, bool isMobile, int index, bool isKurdish, String language) {
+  Widget _buildAdSlide(Ad ad, bool isMobile, int index, bool isKurdish, String language, bool premium) {
     final bool isFocused = _focusedIndex == index;
     final bool hasAction = ad.actionUrl != null && ad.actionUrl!.isNotEmpty;
 
@@ -155,10 +159,12 @@ class _AdSlideshowState extends State<AdSlideshow> {
           duration: const Duration(milliseconds: 300),
           margin: EdgeInsets.all(isFocused ? 4 : 0),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(isFocused ? 16 : 0),
+            borderRadius: BorderRadius.circular(premium ? 28 : (isFocused ? 16 : 0)),
             border: Border.all(
-              color: isFocused ? AppTheme.primaryColor : Colors.transparent,
-              width: 3,
+              color: premium
+                  ? Colors.white.withValues(alpha: isFocused ? 0.7 : 0.14)
+                  : (isFocused ? AppTheme.primaryColor : Colors.transparent),
+              width: premium ? 1 : 3,
             ),
             boxShadow: isFocused ? [
               BoxShadow(
@@ -169,7 +175,7 @@ class _AdSlideshowState extends State<AdSlideshow> {
             ] : [],
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(isFocused ? 12 : 0),
+            borderRadius: BorderRadius.circular(premium ? 28 : (isFocused ? 12 : 0)),
             child: Stack(
               children: [
                 // Background image
@@ -178,6 +184,7 @@ class _AdSlideshowState extends State<AdSlideshow> {
                     child: CachedNetworkImage(
                       imageUrl: ad.imageUrl,
                       fit: BoxFit.cover,
+                      memCacheHeight: 720,
                       placeholder: (context, url) => Container(
                         color: AppTheme.surfaceColor,
                       ),
@@ -239,15 +246,15 @@ class _AdSlideshowState extends State<AdSlideshow> {
                                   vertical: 3,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: AppTheme.accentRed.withOpacity(0.9),
-                                  borderRadius: BorderRadius.circular(4),
+                                  color: premium ? Colors.white : AppTheme.accentRed.withOpacity(0.9),
+                                  borderRadius: BorderRadius.circular(premium ? 20 : 4),
                                 ),
                                 child: Text(
-                                  badge.toUpperCase(),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 8,
-                                    fontWeight: FontWeight.w800,
+                                  premium ? badge : badge.toUpperCase(),
+                                  style: TextStyle(
+                                    color: premium ? Colors.black : Colors.white,
+                                    fontSize: premium ? 10 : 8,
+                                    fontWeight: premium ? FontWeight.w600 : FontWeight.w800,
                                     letterSpacing: 0.5,
                                   ),
                                 ),
@@ -265,9 +272,9 @@ class _AdSlideshowState extends State<AdSlideshow> {
                             textAlign: isKurdish ? TextAlign.right : TextAlign.left,
                             style: TextStyle(
                               color: isFocused ? AppTheme.primaryColor : AppTheme.textPrimary,
-                              fontSize: isMobile ? 22 : 30,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
+                              fontSize: premium ? (isMobile ? 28 : 36) : (isMobile ? 22 : 30),
+                              fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+                              letterSpacing: premium ? 0.2 : -0.5,
                               height: 1.1,
                             ),
                             maxLines: 2,

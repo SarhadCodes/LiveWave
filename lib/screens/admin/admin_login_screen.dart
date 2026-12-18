@@ -52,7 +52,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
             margin: const EdgeInsets.symmetric(vertical: 40),
             decoration: BoxDecoration(
               color: AppTheme.surfaceColor,
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(28),
               border: Border.all(color: Colors.white10),
             ),
             child: Column(
@@ -60,7 +60,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
               children: [
                 const Icon(Icons.admin_panel_settings_rounded, size: 64, color: AppTheme.primaryColor),
                 const SizedBox(height: 24),
-                const Text('ADMIN ACCESS', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: 2)),
+                const Text('Admin', style: TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w500)),
                 const SizedBox(height: 32),
                 TextField(
                   controller: _emailController,
@@ -95,11 +95,11 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.primaryColor,
                       foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
                     ),
                     child: _isLoading 
                       ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2)) 
-                      : const Text('LOGIN', style: TextStyle(fontWeight: FontWeight.bold)),
+                      : const Text('Log in', style: TextStyle(fontWeight: FontWeight.w600)),
                   ),
                 ),
                 TextButton(

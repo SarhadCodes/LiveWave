@@ -17,6 +17,7 @@ class SeeAllHeaderButton extends StatelessWidget {
   final String label;
   final bool compact;
   final FocusNode? focusNode;
+  final bool cinema;
 
   const SeeAllHeaderButton({
     super.key,
@@ -24,6 +25,7 @@ class SeeAllHeaderButton extends StatelessWidget {
     required this.label,
     this.compact = false,
     this.focusNode,
+    this.cinema = false,
   });
 
   @override
@@ -42,6 +44,7 @@ class SeeAllHeaderButton extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final isFocused = Focus.of(context).hasFocus;
+          final premium = context.watch<SettingsProvider>().isPremiumInterface || cinema;
           return Material(
             color: Colors.transparent,
             child: InkWell(
@@ -55,9 +58,11 @@ class SeeAllHeaderButton extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(
                   color: isFocused ? Colors.white : Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(premium ? 20 : 8),
                   border: Border.all(
-                    color: isFocused ? Colors.white : AppTheme.primaryColor.withOpacity(0.6),
+                    color: isFocused
+                        ? Colors.white
+                        : (premium ? Colors.white24 : AppTheme.primaryColor.withOpacity(0.6)),
                     width: isFocused ? 2 : 1,
                   ),
                 ),
@@ -102,6 +107,8 @@ class MediaRow extends StatefulWidget {
   final bool seeAllDimmed;
   final double? customHeight;
   final double? customWidth;
+  /// Phone-only cinema styling. TV layout leaves this off.
+  final bool cinema;
 
   const MediaRow({
     super.key,
@@ -117,6 +124,7 @@ class MediaRow extends StatefulWidget {
     this.seeAllDimmed = false,
     this.customHeight,
     this.customWidth,
+    this.cinema = false,
   });
 
   @override
@@ -177,12 +185,13 @@ class MediaRowState extends State<MediaRow> {
     final settings = Provider.of<SettingsProvider>(context);
     final l10n = AppLocalizations.of(context);
     final isMobile = settings.layoutMode == 'mobile';
+    final premium = settings.isPremiumInterface || widget.cinema;
     final horizontalPadding = isMobile ? AppTheme.spacingM : AppTheme.spacingXXL;
     final showSeeAllInList = _showSeeAllInList(context);
     final listItemCount = _listItemCount(context);
 
-    final rowHeight = widget.customHeight ?? (isMobile ? 180.0 : 220.0);
-    final cardWidth = widget.customWidth ?? (isMobile ? 130.0 : 145.0);
+    final rowHeight = widget.customHeight ?? (isMobile ? (premium ? 248.0 : 180.0) : 220.0);
+    final cardWidth = widget.customWidth ?? (isMobile ? (premium ? 156.0 : 130.0) : 145.0);
 
     return RepaintBoundary(
       child: AnimatedOpacity(
@@ -200,12 +209,12 @@ class MediaRowState extends State<MediaRow> {
                   children: [
                     if (widget.title.isNotEmpty) ...[
                       Container(
-                        width: 4,
+                        width: premium ? 2 : 4,
                         height: isMobile ? 16 : 20,
                         decoration: BoxDecoration(
                           color: widget.isDimmed
-                              ? AppTheme.accentRed.withOpacity(0.35)
-                              : AppTheme.accentRed,
+                              ? (premium ? Colors.white24 : AppTheme.accentRed.withOpacity(0.35))
+                              : (premium ? Colors.white : AppTheme.accentRed),
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -217,9 +226,9 @@ class MediaRowState extends State<MediaRow> {
                             color: widget.isDimmed
                                 ? AppTheme.textPrimary.withOpacity(0.45)
                                 : AppTheme.textPrimary,
-                            fontSize: isMobile ? 16 : 18,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.5,
+                            fontSize: isMobile ? (premium ? 15 : 16) : 18,
+                            fontWeight: premium ? FontWeight.w700 : FontWeight.w800,
+                            letterSpacing: premium ? 0.8 : 0.5,
                           ),
                         ),
                       ),
@@ -230,6 +239,7 @@ class MediaRowState extends State<MediaRow> {
                         onTap: widget.onSeeMore!,
                         label: l10n.translate('see_all'),
                         compact: true,
+                        cinema: widget.cinema,
                       ),
                   ],
                 ),

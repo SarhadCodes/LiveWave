@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/settings_provider.dart';
 import 'package:flutter/services.dart';
 import '../config/app_theme.dart';
 
@@ -21,6 +23,7 @@ class CategoryChip extends StatelessWidget {
     Widget chip = Builder(
       builder: (context) {
         final isFocused = focusNode != null && Focus.of(context).hasFocus;
+        final premium = context.watch<SettingsProvider>().isPremiumInterface;
         
         return GestureDetector(
           onTap: onTap,
@@ -37,7 +40,7 @@ class CategoryChip extends StatelessWidget {
                 color: isSelected
                     ? AppTheme.primaryColor
                     : AppTheme.cardColor,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(premium ? 24 : 8),
                 border: isFocused
                     ? Border.all(
                         color: AppTheme.primaryColor,

@@ -10,3 +10,10 @@
 -dontwarn jdk.dynalink.**
 -keep class org.schabi.newpipe.extractor.** { *; }
 -dontwarn org.schabi.newpipe.extractor.**
+
+# MediaKit / MPV
+-keep class com.alexmercerind.media_kit.** { *; }
+-keep class com.alexmercerind.media_kit_video.** { *; }
+-dontwarn com.alexmercerind.media_kit.**
+-dontwarn com.alexmercerind.media_kit_video.**
+

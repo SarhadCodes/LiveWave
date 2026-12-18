@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../utils/channel_order.dart';
+
 class Channel {
   final String id;
   final String name;
@@ -89,16 +91,26 @@ class Channel {
 
   // Factory constructor to create Channel from Firestore document
   factory Channel.fromFirestore(Map<String, dynamic> data, String documentId) {
+    final source = (data['source'] ?? '').toString().toLowerCase();
+    final dlhdId = (data['dlhdId'] ?? '').toString().trim();
+    var id = documentId;
+    if (source == 'dlhd' && dlhdId.isNotEmpty) {
+      id = 'dlhd_$dlhdId';
+    }
+    var stream = (data['stream'] ?? '').toString();
+    if (source == 'dlhd' && stream.trim().isEmpty && dlhdId.isNotEmpty) {
+      stream = 'https://dlive.sx/watch.php?id=$dlhdId';
+    }
     return Channel(
-      id: documentId,
+      id: id,
       name: data['name'] ?? '',
       logo: data['logo'] ?? '',
-      stream: data['stream'] ?? '',
+      stream: stream,
       category: data['category'] ?? 'General',
       kurdishCategory: data['Kcategory'] ?? '',
       isLive: data['isLive'] ?? false,
       isActive: data['isActive'] ?? false,
-      order: data['order'] ?? 0,
+      order: parseChannelOrder(data['order']) ?? 0,
       isFavorite: data['isFavorite'] ?? false,
     );
   }

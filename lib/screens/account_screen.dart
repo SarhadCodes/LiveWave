@@ -60,10 +60,14 @@ class _AccountScreenState extends State<AccountScreen> {
       child: Scaffold(
         backgroundColor: AppTheme.backgroundColor,
         appBar: AppBar(
-          backgroundColor: Colors.black,
-          title: const Text(
-            'ACCOUNT',
-            style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2),
+          backgroundColor: settings.isPremiumInterface ? const Color(0xFF070708) : Colors.black,
+          title: Text(
+            settings.isPremiumInterface ? 'Account' : 'ACCOUNT',
+            style: TextStyle(
+              fontWeight: settings.isPremiumInterface ? FontWeight.w500 : FontWeight.w900,
+              letterSpacing: settings.isPremiumInterface ? 0.4 : 2,
+              fontSize: settings.isPremiumInterface ? 22 : null,
+            ),
           ),
           leading: Focus(
             autofocus: isTv && !showRefresh,

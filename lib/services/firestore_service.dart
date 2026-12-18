@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/channel.dart';
+import '../utils/channel_order.dart';
 import '../models/ad.dart';
 import '../models/device_activation.dart';
 import 'device_service.dart';
@@ -252,7 +253,12 @@ class FirestoreService {
   // ============ CHANNEL ADMIN CRUD METHODS ============
 
   /// Save or Update a live channel. Returns true on success.
-  Future<bool> saveChannel(Map<String, dynamic> data, {String? existingId}) async {
+  /// [forceDocId] sets the document id on create (e.g. `dlhd_134`).
+  Future<bool> saveChannel(
+    Map<String, dynamic> data, {
+    String? existingId,
+    String? forceDocId,
+  }) async {
     try {
       // Remove docId from the data — it's our local key, not a Firestore field
       final writeData = Map<String, dynamic>.from(data);
@@ -262,8 +268,13 @@ class FirestoreService {
       if (existingId != null) {
         await _firestore.collection(_channelsCollection).doc(existingId).update(writeData);
       } else {
-        final docId = '${(writeData['name'] ?? 'channel').toString().replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}_${DateTime.now().millisecondsSinceEpoch}';
-        await _firestore.collection(_channelsCollection).doc(docId).set(writeData);
+        final docId = (forceDocId != null && forceDocId.trim().isNotEmpty)
+            ? forceDocId.trim()
+            : '${(writeData['name'] ?? 'channel').toString().replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}_${DateTime.now().millisecondsSinceEpoch}';
+        await _firestore.collection(_channelsCollection).doc(docId).set(
+              writeData,
+              SetOptions(merge: true),
+            );
       }
       return true;
     } catch (e) {
@@ -296,8 +307,8 @@ class FirestoreService {
       }).toList();
       // Sort by order field if present, then by name
       docs.sort((a, b) {
-        final aOrder = (a['order'] as num?)?.toInt() ?? 9999;
-        final bOrder = (b['order'] as num?)?.toInt() ?? 9999;
+        final aOrder = parseChannelOrder(a['order']) ?? 9999;
+        final bOrder = parseChannelOrder(b['order']) ?? 9999;
         if (aOrder != bOrder) return aOrder.compareTo(bOrder);
         return (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString());
       });

@@ -12,6 +12,20 @@ class PersonFilmography {
   const PersonFilmography({required this.movies, required this.tvShows});
 }
 
+class TmdbSearchHit {
+  final int id;
+  final String title;
+  final String originalTitle;
+  final String? year;
+
+  const TmdbSearchHit({
+    required this.id,
+    required this.title,
+    this.originalTitle = '',
+    this.year,
+  });
+}
+
 class TmdbService {
   // TODO: Replace with your actual TMDB API key
   static const String _apiKey = 'ebdc5880060530e71d89c0dab80a2d84';
@@ -87,6 +101,56 @@ class TmdbService {
     return _fetchMovies(url);
   }
 
+  Future<List<TmdbSearchHit>> searchMovieHits(String query) {
+    final encodedQuery = Uri.encodeComponent(query);
+    return _searchHits(
+      '$_baseUrl/search/movie?api_key=$_apiKey&query=$encodedQuery&page=1',
+      titleKey: 'title',
+      originalKey: 'original_title',
+      dateKey: 'release_date',
+    );
+  }
+
+  Future<List<TmdbSearchHit>> searchTvHits(String query) {
+    final encodedQuery = Uri.encodeComponent(query);
+    return _searchHits(
+      '$_baseUrl/search/tv?api_key=$_apiKey&query=$encodedQuery&page=1',
+      titleKey: 'name',
+      originalKey: 'original_name',
+      dateKey: 'first_air_date',
+    );
+  }
+
+  Future<List<TmdbSearchHit>> _searchHits(
+    String url, {
+    required String titleKey,
+    required String originalKey,
+    required String dateKey,
+  }) async {
+    try {
+      final response = await http.get(Uri.parse(url));
+      if (response.statusCode != 200) return const [];
+      final data = json.decode(response.body);
+      if (data is! Map || data['results'] is! List) return const [];
+      final hits = <TmdbSearchHit>[];
+      for (final raw in data['results'] as List) {
+        if (raw is! Map) continue;
+        final id = raw['id'];
+        if (id is! int || id <= 0) continue;
+        final date = (raw[dateKey] ?? '').toString();
+        hits.add(TmdbSearchHit(
+          id: id,
+          title: (raw[titleKey] ?? '').toString(),
+          originalTitle: (raw[originalKey] ?? '').toString(),
+          year: date.length >= 4 ? date.substring(0, 4) : null,
+        ));
+      }
+      return hits;
+    } catch (e) {
+      return const [];
+    }
+  }
+
   /// Search movies
   Future<List<Movie>> searchMovies(String query, {int page = 1}) async {
     final encodedQuery = Uri.encodeComponent(query);
@@ -151,6 +215,21 @@ class TmdbService {
     return _fetchVideos(url);
   }
 
+  /// Full movie record used to enrich a KurdFilm title with artwork and metadata.
+  Future<Map<String, dynamic>> getMovieDetails(int movieId) async {
+    if (movieId <= 0) return {};
+    try {
+      final url = '$_baseUrl/movie/$movieId?api_key=$_apiKey';
+      final response = await http.get(Uri.parse(url));
+      if (response.statusCode == 200) {
+        return json.decode(response.body) as Map<String, dynamic>;
+      }
+      return {};
+    } catch (e) {
+      return {};
+    }
+  }
+
   /// Get TV show full details (seasons, episodes counts, etc.)
   Future<Map<String, dynamic>> getTvShowDetails(int tvShowId) async {
     try {
@@ -176,6 +255,28 @@ class TmdbService {
       return {};
     } catch (e) {
       return {};
+    }
+  }
+
+  /// First billed director, when TMDB credits include one.
+  Future<String?> getDirector({required bool isMovie, required int id}) async {
+    if (id <= 0) return null;
+    try {
+      final kind = isMovie ? 'movie' : 'tv';
+      final url = '$_baseUrl/$kind/$id/credits?api_key=$_apiKey';
+      final response = await http.get(Uri.parse(url));
+      if (response.statusCode != 200) return null;
+      final data = json.decode(response.body);
+      if (data is! Map || data['crew'] is! List) return null;
+      for (final raw in data['crew'] as List) {
+        if (raw is! Map) continue;
+        final job = (raw['job'] ?? '').toString();
+        final name = (raw['name'] ?? '').toString().trim();
+        if (job == 'Director' && name.isNotEmpty) return name;
+      }
+      return null;
+    } catch (e) {
+      return null;
     }
   }
 

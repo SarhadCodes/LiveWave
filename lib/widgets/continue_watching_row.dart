@@ -6,16 +6,19 @@ import 'package:provider/provider.dart';
 import '../config/app_theme.dart';
 import '../l10n/app_localizations.dart';
 import '../models/watch_history_item.dart';
+import '../providers/settings_provider.dart';
 import '../providers/watch_history_provider.dart';
 import '../services/tmdb_service.dart';
 import 'media_row.dart';
 
 class ContinueWatchingRow extends StatelessWidget {
   final List<WatchHistoryItem> items;
+  final bool cinema;
 
   const ContinueWatchingRow({
     super.key,
     required this.items,
+    this.cinema = false,
     bool isMobile = true,
   });
 
@@ -30,14 +33,17 @@ class ContinueWatchingRow extends StatelessWidget {
     if (items.isEmpty) return const SizedBox.shrink();
     final l10n = AppLocalizations.of(context);
 
+    final title = l10n.translate('continue_watching');
     return MediaRow(
-      title: l10n.translate('continue_watching').toUpperCase(),
+      title: cinema ? title : title.toUpperCase(),
+      cinema: cinema,
       itemCount: items.length,
       itemBuilder: (context, index) {
         final item = items[index];
         return _ContinueWatchingCard(
           item: item,
           remaining: remainingLabel(item, l10n),
+          cinema: cinema,
         );
       },
     );
@@ -47,10 +53,12 @@ class ContinueWatchingRow extends StatelessWidget {
 class _ContinueWatchingCard extends StatefulWidget {
   final WatchHistoryItem item;
   final String remaining;
+  final bool cinema;
 
   const _ContinueWatchingCard({
     required this.item,
     required this.remaining,
+    required this.cinema,
   });
 
   @override
@@ -110,7 +118,9 @@ class _ContinueWatchingCardState extends State<_ContinueWatchingCard> {
                 children: [
                   Expanded(
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(
+                        widget.cinema || context.watch<SettingsProvider>().isPremiumInterface ? 22 : 12,
+                      ),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -151,7 +161,9 @@ class _ContinueWatchingCardState extends State<_ContinueWatchingCard> {
                               value: widget.item.progress,
                               minHeight: 4,
                               backgroundColor: Colors.white24,
-                              color: AppTheme.accentRed,
+                              color: widget.cinema || context.watch<SettingsProvider>().isPremiumInterface
+                                  ? Colors.white
+                                  : AppTheme.accentRed,
                             ),
                           ),
                         ],

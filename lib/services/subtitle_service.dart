@@ -1004,14 +1004,21 @@ class SubtitleService {
 
   static Future<List<SubtitleLine>> parseSrt(String filePath) async {
     try {
-      final file     = File(filePath);
+      final file = File(filePath);
       if (!file.existsSync()) return [];
-      final contents = await file.readAsString();
-      // More robust block splitting (handles \r\n and various whitespace)
+      return parseCueText(await file.readAsString());
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Parses SRT or WebVTT cue text, including `MM:SS.mmm` timestamps.
+  static List<SubtitleLine> parseCueText(String contents) {
+    try {
       final blocks   = contents.trim().split(RegExp(r'\r?\n\s*\r?\n'));
       final lines    = <SubtitleLine>[];
       final tsRe     = RegExp(
-        r'(\d{2}:\d{2}:\d{2}[,. ]\d{3}) --> (\d{2}:\d{2}:\d{2}[,. ]\d{3})',
+        r'((?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{1,3}) --> ((?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{1,3})',
       );
 
       for (final block in blocks) {
@@ -1055,13 +1062,18 @@ class SubtitleService {
   static Duration _parseDuration(String ts) {
     try {
       final cleanTs = ts.replaceAll(',', '.').trim();
-      final parts   = cleanTs.split(':');
-      final h       = int.parse(parts[0]);
-      final m       = int.parse(parts[1]);
-      final sParts  = parts[2].split('.');
-      final s       = int.parse(sParts[0]);
-      final ms      = int.parse(sParts[1]);
-      return Duration(hours: h, minutes: m, seconds: s, milliseconds: ms);
+      final match = RegExp(r'^(?:(\d+):)?(\d+):(\d+)\.(\d{1,3})$').firstMatch(cleanTs);
+      if (match == null) return Duration.zero;
+      final hours = int.parse(match.group(1) ?? '0');
+      final minutes = int.parse(match.group(2)!);
+      final seconds = int.parse(match.group(3)!);
+      final fraction = match.group(4)!.padRight(3, '0');
+      return Duration(
+        hours: hours,
+        minutes: minutes,
+        seconds: seconds,
+        milliseconds: int.parse(fraction),
+      );
     } catch (_) {
       return Duration.zero;
     }

@@ -31,6 +31,7 @@ class MediaCard extends StatefulWidget {
   final VoidCallback? onTap;
   final ValueChanged<bool>? onFocusChange;
   final bool dimmed;
+  final bool cinema;
 
   const MediaCard({
     super.key,
@@ -53,6 +54,7 @@ class MediaCard extends StatefulWidget {
     this.onTap,
     this.onFocusChange,
     this.dimmed = false,
+    this.cinema = false,
   });
 
   @override
@@ -107,6 +109,8 @@ class _MediaCardState extends State<MediaCard> {
       child: Builder(
         builder: (context) {
           final isFocused = Focus.of(context).hasFocus;
+          final premium = widget.cinema || context.watch<SettingsProvider>().isPremiumInterface;
+          final radius = premium ? 22.0 : 16.0;
           return AnimatedOpacity(
             duration: kCategoryFocusDimDuration,
             curve: kCategoryFocusCurve,
@@ -117,12 +121,12 @@ class _MediaCardState extends State<MediaCard> {
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 200),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(radius),
                     border: Border.all(
                       color: isFocused
-                          ? AppTheme.focusColor
-                          : AppTheme.textTertiary.withValues(alpha: 0.15),
-                      width: isFocused ? 3 : 1,
+                          ? Colors.white
+                          : (premium ? Colors.transparent : AppTheme.textTertiary.withValues(alpha: 0.15)),
+                      width: isFocused ? 2 : 1,
                     ),
                     boxShadow: isFocused
                         ? [
@@ -146,7 +150,7 @@ class _MediaCardState extends State<MediaCard> {
                           ],
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
+                    borderRadius: BorderRadius.circular(radius - 2),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -194,11 +198,12 @@ class _MediaCardState extends State<MediaCard> {
                               children: [
                                 Text(
                                   widget.title,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w900,
+                                    fontSize: premium ? 12 : 13,
+                                    fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
                                     height: 1.2,
+                                    letterSpacing: premium ? 0.2 : 0,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,

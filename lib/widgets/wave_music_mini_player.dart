@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../config/app_theme.dart';
+import '../providers/settings_provider.dart';
 import '../providers/wave_music_provider.dart';
 import '../screens/wave_music_player_screen.dart';
 import 'wave_music_format.dart';
@@ -15,6 +16,7 @@ class WaveMusicMiniPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final music = context.watch<WaveMusicProvider>();
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     final track = music.currentTrack;
     if (track == null || music.fullPlayerOpen) return const SizedBox.shrink();
 
@@ -23,7 +25,13 @@ class WaveMusicMiniPlayer extends StatelessWidget {
         bottom: aboveNavigationBar ? waveMusicListBottomPadding(context) : 0,
       ),
       child: Material(
-      color: const Color(0xFF161616),
+      color: premium ? const Color(0xFF0C0C0C) : const Color(0xFF161616),
+      shape: premium
+          ? RoundedRectangleBorder(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+            )
+          : null,
       child: InkWell(
         onTap: () => WaveMusicPlayerScreen.open(context),
         child: Column(

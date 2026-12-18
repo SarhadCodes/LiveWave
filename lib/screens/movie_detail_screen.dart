@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'dart:ui';
 import '../config/app_theme.dart';
 import '../models/movie.dart';
+import '../models/playback_subtitle.dart';
 import '../services/tmdb_service.dart';
 import 'media_custom_player_screen.dart';
 import 'package:provider/provider.dart';
@@ -15,6 +16,12 @@ import '../services/download_service.dart';
 import '../l10n/app_localizations.dart';
 import '../models/cast_member.dart';
 import '../widgets/cast_section.dart';
+import '../providers/beenar/beenar_catalogue.dart';
+import '../providers/beenar/beenar_playback_resolver.dart';
+import '../providers/beenar/beenar_provider.dart';
+import '../providers/beenar/models/beenar_content.dart';
+import '../providers/kurdfilm/kurdfilm_playback_resolver.dart';
+import '../providers/kurdfilm/models/kurdfilm_playback_result.dart';
 import 'person_detail_screen.dart';
 
 class MovieDetailScreen extends StatefulWidget {
@@ -28,10 +35,19 @@ class MovieDetailScreen extends StatefulWidget {
 
 class _MovieDetailScreenState extends State<MovieDetailScreen> {
   final TmdbService _tmdbService = TmdbService();
+  final KurdFilmPlaybackResolver _kurdFilmResolver = KurdFilmPlaybackResolver();
   bool _isLoadingTrailer = true;
   bool _isLoadingCast = false;
+  bool _isResolvingPlayback = false;
   String? _trailerUrl;
+  String? _beenarCountry;
+  String? _director;
   List<CastMember> _cast = const [];
+  Movie? _enrichedMovie;
+  final BeenarCatalogueMapper _beenarCatalogue = BeenarCatalogueMapper();
+  final BeenarPlaybackResolver _beenarPlayback = BeenarPlaybackResolver();
+
+  Movie get _movie => _enrichedMovie ?? widget.movie;
 
   final FocusNode _backButtonFocus = FocusNode(debugLabel: 'backButton');
   final FocusNode _watchNowFocus = FocusNode(debugLabel: 'watchNow');
@@ -42,15 +58,45 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _preparePresentation();
+  }
+
+  Future<void> _preparePresentation() async {
+    final current = widget.movie;
+    if (current.isBeenar && current.beenarId != null) {
+      final enriched = await _beenarCatalogue.enrichMovie(BeenarTitle(
+        id: current.beenarId!,
+        name: current.title,
+        overview: current.overview,
+        poster: current.posterPath,
+        backdrop: current.backdropPath,
+        year: current.year.isEmpty ? null : current.year,
+        genres: current.genreLabels,
+        country: current.country,
+      ));
+      if (mounted) setState(() => _enrichedMovie = enriched);
+    }
+    if (!mounted) return;
     _loadTrailer();
     _loadCast();
+    if (_movie.isBeenar && _movie.beenarId != null) {
+      _loadBeenarCountry();
+    }
+  }
+
+  Future<void> _loadBeenarCountry() async {
+    final detail = await BeenarProvider().fetchMovieDetail(_movie.beenarId!);
+    final country = detail?.country?.trim();
+    if (!mounted || country == null || country.isEmpty) return;
+    setState(() => _beenarCountry = country);
   }
 
   Future<void> _loadCast() async {
-    if (widget.movie.isXtream || widget.movie.id <= 0) return;
+    if (_movie.isXtream || _movie.id <= 0) return;
     if (mounted) setState(() => _isLoadingCast = true);
-    final cast = await _tmdbService.getCast(isMovie: true, id: widget.movie.id);
-    if (mounted) setState(() { _cast = cast; _isLoadingCast = false; });
+    final cast = await _tmdbService.getCast(isMovie: true, id: _movie.id);
+    final director = await _tmdbService.getDirector(isMovie: true, id: _movie.id);
+    if (mounted) setState(() { _cast = cast; _director = director; _isLoadingCast = false; });
   }
 
   void _openPerson(CastMember member) {
@@ -68,12 +114,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   Future<void> _loadTrailer() async {
-    if (widget.movie.isXtream) {
+    if (_movie.isXtream) {
       if (mounted) setState(() => _isLoadingTrailer = false);
       return;
     }
     try {
-      final videos = await _tmdbService.getMovieVideos(widget.movie.id);
+      final videos = await _tmdbService.getMovieVideos(_movie.id);
       if (videos.isNotEmpty && mounted) {
         setState(() {
           _trailerUrl = 'https://www.youtube.com/watch?v=${videos.first['key']}';
@@ -87,29 +133,159 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     }
   }
 
-  void _playMovie() {
+  Future<void> _playMovie() async {
+    if (_isResolvingPlayback) return;
+
     final downloadService = Provider.of<DownloadService>(context, listen: false);
-    final downloadId = downloadService.generateId(widget.movie.id, true);
+    final downloadId = downloadService.generateId(_movie.id, true);
     final download = downloadService.getDownload(downloadId);
     final isDownloaded = download?.status == DownloadStatus.completed;
 
+    String? customUrl = _movie.isXtream
+        ? _movie.streamUrl
+        : (isDownloaded ? 'file://${download!.localVideoPath}' : null);
+    String? customSubtitleUrl = isDownloaded && download!.localSubtitlePath != null
+        ? 'file://${download.localSubtitlePath}'
+        : null;
+    var customSubtitles = const <PlaybackSubtitle>[];
+    Map<String, String>? customHeaders;
+
+    BeenarPlaybackSource? beenarSource;
+    if (_movie.isBeenar && customUrl == null) {
+      final beenarId = _movie.beenarId;
+      if (beenarId == null) return;
+      setState(() => _isResolvingPlayback = true);
+      try {
+        final options = await _beenarPlayback.resolveMovie(beenarId);
+        if (!mounted) return;
+        beenarSource = await _chooseBeenarSource(options);
+        if (beenarSource == null) return;
+        customUrl = beenarSource.streamUrl;
+        customHeaders = beenarSource.headers;
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(AppLocalizations.of(context).translate('catalog_no_native'))),
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _isResolvingPlayback = false);
+      }
+    }
+
+    if (_movie.isKurdFilm && customUrl == null) {
+      setState(() => _isResolvingPlayback = true);
+      try {
+        final resolved = await _kurdFilmResolver.resolveMovie(
+          kurdFilmId: _movie.kurdFilmId,
+          tmdbId: _movie.id > 0 ? _movie.id : null,
+        );
+        if (resolved.isExpired) {
+          throw const KurdFilmPlaybackException(
+            KurdFilmPlaybackErrorCode.expired,
+            'Stream expired.',
+          );
+        }
+        customUrl = resolved.streamUrl;
+        customHeaders = resolved.headers;
+        customSubtitles = resolved.subtitles;
+        if (customSubtitles.isEmpty) {
+          customSubtitleUrl = resolved.subtitleUrl ?? customSubtitleUrl;
+        }
+      } on KurdFilmPlaybackException catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.userMessage)),
+          );
+        }
+        return;
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Unable to start KurdFilm playback.'),
+            ),
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _isResolvingPlayback = false);
+      }
+    }
+
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => MediaCustomPlayerScreen(
-          contentId: widget.movie.id,
-          tmdbId: widget.movie.isXtream ? null : widget.movie.id,
           isMovie: true,
-          title: widget.movie.title,
-          releaseYear: int.tryParse(widget.movie.year),
-          posterPath: widget.movie.posterPath,
-          backdropPath: widget.movie.backdropPath,
-          customUrl: widget.movie.isXtream
-              ? widget.movie.streamUrl
-              : (isDownloaded ? 'file://${download!.localVideoPath}' : null),
-          customSubtitleUrl: isDownloaded && download!.localSubtitlePath != null ? 'file://${download.localSubtitlePath}' : null,
+          title: _movie.title,
+          releaseYear: int.tryParse(_movie.year),
+          posterPath: _movie.posterPath,
+          backdropPath: _movie.backdropPath,
+          customUrl: customUrl,
+          customSubtitleUrl: customSubtitleUrl,
+          customSubtitles: customSubtitles,
+          kurdFilmId: _movie.kurdFilmId,
+          beenarPlaybackRef: beenarSource == null
+              ? null
+              : 'movie/${_movie.beenarId}/${beenarSource.serverId}',
+          customHeaders: customHeaders,
+          contentId: _movie.isBeenar ? beenarHistoryId(_movie.beenarId ?? '') : _movie.id,
+          tmdbId: _movie.isBeenar
+              ? (_movie.id > 0 ? _movie.id : null)
+              : (_movie.isXtream ? null : _movie.id),
         ),
       ),
+    );
+  }
+
+  Future<BeenarPlaybackSource?> _chooseBeenarSource(BeenarPlaybackOptions options) async {
+    final l10n = AppLocalizations.of(context);
+    if (options.playable.isEmpty) {
+      final page = options.externalPages.isEmpty ? null : Uri.tryParse(options.externalPages.first);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.translate('catalog_no_native')),
+          action: page == null
+              ? null
+              : SnackBarAction(
+                  label: l10n.translate('catalog_open_browser'),
+                  onPressed: () => launchUrl(page, mode: LaunchMode.externalApplication),
+                ),
+        ),
+      );
+      return null;
+    }
+    if (options.playable.length == 1) return options.playable.first;
+    return showModalBottomSheet<BeenarPlaybackSource>(
+      context: context,
+      backgroundColor: AppTheme.cardColor,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                child: Text(
+                  l10n.translate('catalog_choose_source'),
+                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+              ),
+              for (final source in options.playable)
+                ListTile(
+                  title: Text(source.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                  subtitle: Text(source.quality, style: const TextStyle(color: Colors.white54)),
+                  onTap: () => Navigator.pop(context, source),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -146,9 +322,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           Positioned.fill(
             child: Stack(
               children: [
-                if (TmdbService.getBackdropUrl(widget.movie.backdropPath).isNotEmpty)
+                if (TmdbService.getBackdropUrl(_movie.backdropPath).isNotEmpty)
                   CachedNetworkImage(
-                    imageUrl: TmdbService.getBackdropUrl(widget.movie.backdropPath),
+                    imageUrl: TmdbService.getBackdropUrl(_movie.backdropPath),
                     fit: BoxFit.cover,
                     width: double.infinity,
                     height: double.infinity,
@@ -204,6 +380,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         _buildMainInfo(l10n, isTV),
                         const SizedBox(height: 40),
                         _buildGenresSection(),
+                        if (_movie.overview.trim().isNotEmpty) ...[
+                          const SizedBox(height: 24),
+                          Text(
+                            _movie.overview,
+                            style: const TextStyle(color: Colors.white70, fontSize: 16, height: 1.5),
+                          ),
+                        ],
                         const SizedBox(height: 32),
                         CastSection(
                           cast: _cast,
@@ -225,6 +408,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   Widget _buildMainInfo(AppLocalizations l10n, bool isTV) {
+    final premium = context.watch<SettingsProvider>().layoutMode == 'mobile';
     if (isTV) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -234,7 +418,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  widget.movie.title.toUpperCase(),
+                  _movie.title.toUpperCase(),
                   style: const TextStyle(fontSize: 64, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: -1, height: 1.1),
                 ),
                 const SizedBox(height: 16),
@@ -254,19 +438,19 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       children: [
         Center(
           child: Hero(
-            tag: 'poster_${widget.movie.id}',
+            tag: 'poster_${_movie.id}',
             child: Container(
-              width: 180,
-              height: 270,
+              width: premium ? 210 : 180,
+              height: premium ? 315 : 270,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(premium ? 28 : 20),
                 boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 30, offset: const Offset(0, 15))],
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: TmdbService.getPosterUrl(widget.movie.posterPath).isNotEmpty
+                borderRadius: BorderRadius.circular(premium ? 28 : 20),
+                child: TmdbService.getPosterUrl(_movie.posterPath).isNotEmpty
                     ? CachedNetworkImage(
-                        imageUrl: TmdbService.getPosterUrl(widget.movie.posterPath),
+                        imageUrl: TmdbService.getPosterUrl(_movie.posterPath),
                         fit: BoxFit.cover,
                       )
                     : Container(color: AppTheme.surfaceColor),
@@ -276,9 +460,15 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         ),
         const SizedBox(height: 32),
         Text(
-          widget.movie.title.toUpperCase(),
+          premium ? _movie.title : _movie.title.toUpperCase(),
           textAlign: TextAlign.start,
-          style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: -0.5, height: 1.1),
+          style: TextStyle(
+            fontSize: premium ? 36 : 32,
+            fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+            color: Colors.white,
+            letterSpacing: premium ? 0 : -0.5,
+            height: 1.1,
+          ),
         ),
         const SizedBox(height: 16),
         _buildMetadataRow(),
@@ -294,15 +484,21 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       spacing: 12,
       runSpacing: 8,
       children: [
-        _buildMetaTag(widget.movie.year),
+        _buildMetaTag(_movie.year),
         _buildMetaTag('MOVIE'),
+        if (_movie.runtimeMinutes > 0) _buildMetaTag('${_movie.runtimeMinutes}m'),
+        if ((_beenarCountry ?? _movie.country)?.trim().isNotEmpty == true)
+          _buildMetaTag((_beenarCountry ?? _movie.country)!),
+        if (_director != null && _director!.isNotEmpty) _buildMetaTag(_director!),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.star_rounded, color: AppTheme.primaryColor, size: 22),
             const SizedBox(width: 4),
             Text(
-              widget.movie.ratingFormatted,
+              _movie.voteCount > 0
+                  ? '${_movie.ratingFormatted} (${_movie.voteCount})'
+                  : _movie.ratingFormatted,
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
             ),
           ],
@@ -314,10 +510,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   Widget _buildActionButtons(AppLocalizations l10n) {
     return Consumer2<DownloadService, WatchHistoryProvider>(
       builder: (context, downloadService, history, child) {
-        final downloadId = downloadService.generateId(widget.movie.id, true);
+        final downloadId = downloadService.generateId(_movie.id, true);
         final download = downloadService.getDownload(downloadId);
+        final historyId = _movie.isBeenar ? beenarHistoryId(_movie.beenarId ?? '') : _movie.id;
         final canResume = history.resumePositionMs(
-              contentId: widget.movie.id,
+              contentId: historyId,
               isMovie: true,
             ) !=
             null;
@@ -361,11 +558,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         if (event is KeyDownEvent && (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.select)) {
           if (!isDownloading && !isDownloaded) {
             service.startDownload(
-              tmdbId: widget.movie.id,
+              tmdbId: _movie.id,
               isMovie: true,
-              title: widget.movie.title,
-              releaseYear: int.tryParse(widget.movie.year),
-              posterPath: widget.movie.posterPath,
+              title: _movie.title,
+              releaseYear: int.tryParse(_movie.year),
+              posterPath: _movie.posterPath,
             );
           }
           return KeyEventResult.handled;
@@ -395,11 +592,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           onTap: () {
             if (!isDownloading && !isDownloaded) {
               service.startDownload(
-                tmdbId: widget.movie.id,
+                tmdbId: _movie.id,
                 isMovie: true,
-                title: widget.movie.title,
-                releaseYear: int.tryParse(widget.movie.year),
-                posterPath: widget.movie.posterPath,
+                title: _movie.title,
+                releaseYear: int.tryParse(_movie.year),
+                posterPath: _movie.posterPath,
               );
             }
           },
@@ -420,16 +617,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   Widget _buildMetaTag(String text) {
+    final premium = context.watch<SettingsProvider>().layoutMode == 'mobile';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: EdgeInsets.symmetric(horizontal: premium ? 14 : 12, vertical: premium ? 8 : 6),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white24),
+        color: premium ? Colors.transparent : Colors.white.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(premium ? 20 : 8),
+        border: Border.all(color: premium ? Colors.white38 : Colors.white24),
       ),
       child: Text(
         text,
-        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w800),
+        style: TextStyle(color: Colors.white, fontSize: premium ? 12 : 13, fontWeight: premium ? FontWeight.w500 : FontWeight.w800),
       ),
     );
   }
@@ -452,13 +650,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       },
       child: Builder(builder: (context) {
         final isFocused = Focus.of(context).hasFocus;
+        final premium = context.watch<SettingsProvider>().layoutMode == 'mobile';
         return AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           transform: isFocused ? (Matrix4.identity()..scale(1.08)) : Matrix4.identity(),
           child: ElevatedButton.icon(
             onPressed: onPressed,
             icon: Icon(icon, size: 28),
-            label: Text(label.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1)),
+            label: Text(
+              premium ? label : label.toUpperCase(),
+              style: TextStyle(fontWeight: premium ? FontWeight.w600 : FontWeight.w900, letterSpacing: premium ? 0.2 : 1),
+            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: primary 
                   ? (isFocused ? Colors.white : AppTheme.primaryColor)
@@ -466,9 +668,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               foregroundColor: primary 
                   ? (isFocused ? Colors.black : Colors.black)
                   : Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+              padding: EdgeInsets.symmetric(horizontal: 32, vertical: premium ? 18 : 20),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(premium ? 28 : 16),
                 side: isFocused ? const BorderSide(color: Colors.white, width: 3) : (primary ? BorderSide.none : const BorderSide(color: Colors.white24)),
               ),
               elevation: isFocused ? 25 : 0,
@@ -485,7 +687,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       focusNode: _favoriteFocus,
       child: Consumer<FavoritesProvider>(
         builder: (context, favorites, _) {
-          final isFavorite = favorites.isMovieFavorite(widget.movie.id);
+          final isFavorite = favorites.isMovieFavorite(_movie.id);
           final isFocused = _favoriteFocus.hasFocus;
           return AnimatedContainer(
             duration: const Duration(milliseconds: 200),
@@ -498,7 +700,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             ),
             child: IconButton(
               icon: Icon(isFavorite ? Icons.favorite : Icons.favorite_border, color: isFavorite ? Colors.red : Colors.white, size: 28),
-              onPressed: () => favorites.toggleMovieFavorite(widget.movie),
+              onPressed: () => favorites.toggleMovieFavorite(_movie),
             ),
           );
         },
@@ -510,7 +712,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     return Wrap(
       spacing: 12,
       runSpacing: 12,
-      children: widget.movie.genreNames.map((g) => Container(
+      children: (_movie.genreLabels.isNotEmpty ? _movie.genreLabels : _movie.genreNames).map((g) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(30),

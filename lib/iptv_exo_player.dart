@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'diagnostics/player_inspector.dart';
 import 'ios_live_player.dart';
 import 'live_stream_config.dart';
 import 'vod_player.dart';
@@ -38,6 +39,7 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
   bool _hasFrame = false;
   bool _surfaceAttached = false;
   bool _disposed = false;
+  bool _dlhdMode = false;
 
   Timer? _stallTimer;
 
@@ -145,9 +147,20 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
       if (_disposed) return;
     }
 
-    _candidates = LiveStreamConfig.liveSourceCandidates(trimmed);
+    final isDlhd = headers != null &&
+        headers.entries.any(
+          (e) =>
+              e.key.toLowerCase() == 'x-wave-dlhd-unwrap' && e.value == '1',
+        );
+
+    // DLHD must never fall back to a synthetic .ts candidate — that URL is
+    // invalid and caused freeze/error loops on retry.
+    _candidates = isDlhd
+        ? <String>[trimmed]
+        : LiveStreamConfig.liveSourceCandidates(trimmed);
     _candidateIndex = 0;
     _headers = headers ?? LiveStreamConfig.headersFor(trimmed);
+    _dlhdMode = isDlhd;
     _hasSource = true;
     _hasError = false;
     _hasFrame = false;
@@ -300,10 +313,25 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
     _notifyLayout();
   }
 
+  Future<void> collectDiagnostics() async {
+    if (_disposed) return;
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('diagnosticSnapshot');
+      if (_disposed || raw is! Map) return;
+      PlayerInspector.instance.applyExoSnapshot(Map<String, dynamic>.from(raw));
+    } catch (error) {
+      debugPrint('[IptvExo] diagnostic snapshot failed: $error');
+    }
+  }
+
   void _onNativeEvent(dynamic raw) {
     if (raw is! Map || _disposed) return;
     final data = Map<String, dynamic>.from(raw);
     final event = data['event']?.toString() ?? '';
+    if (_diagnosticEvent(event)) {
+      PlayerInspector.instance.onExoEvent(event, data);
+      return;
+    }
     debugPrint('[IptvExo] $event');
 
     switch (event) {
@@ -330,15 +358,19 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
         break;
       case 'bufferingStart':
         _isBuffering = true;
-        _armStallTimer();
+        if (!_dlhdMode) _armStallTimer();
         break;
       case 'stateChanged':
         final state = data['state']?.toString() ?? '';
-        if (state == 'BUFFERING') _armStallTimer();
+        if (state == 'BUFFERING') {
+          if (!_dlhdMode) _armStallTimer();
+        }
         if (state == 'READY' || state == 'ENDED') _cancelStallTimer();
         break;
       case 'stallDetected':
-        unawaited(_retryOrRecover());
+        // Native ExoPlayerManager already hard-reloads on stall. Calling
+        // recover() here again wiped the buffer and caused freeze loops.
+        debugPrint('[IptvExo] stallDetected — native already recovering');
         break;
       case 'readyWithoutFrame':
         unawaited(recoverSurface());
@@ -353,8 +385,13 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
         }
         break;
       case 'exception':
-        _hasError = true;
-        _isBuffering = false;
+        // DLHD: native recovers; don't flip hasError (that blanked the UI).
+        if (_dlhdMode) {
+          _isBuffering = true;
+        } else {
+          _hasError = true;
+          _isBuffering = false;
+        }
         break;
     }
 
@@ -362,9 +399,26 @@ class IptvExoPlayerController implements VodPlayerHandle, LivePlayerHandle {
     _notifyLayout();
   }
 
+  bool _diagnosticEvent(String event) {
+    switch (event) {
+      case 'videoDecoder':
+      case 'audioDecoder':
+      case 'droppedFrames':
+      case 'audioUnderrun':
+      case 'decoderFallback':
+      case 'rendererError':
+      case 'inputFormat':
+        return true;
+      default:
+        return false;
+    }
+  }
+
   void _armStallTimer() {
     _stallTimer?.cancel();
-    _stallTimer = Timer(const Duration(seconds: 30), () {
+    // Longer than DLHD native stall (35s) so Dart doesn't recover first and
+    // interrupt unwrap buffering. Brief segment rebuffers cancel this on playing.
+    _stallTimer = Timer(const Duration(seconds: 50), () {
       debugPrint('[IptvExo] stall watchdog — recover');
       unawaited(recover());
     });

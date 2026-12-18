@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../config/app_theme.dart';
+import '../providers/settings_provider.dart';
 import '../providers/wave_music_provider.dart';
 import '../services/wave_music_player.dart';
 import '../widgets/soundcloud_attribution.dart';
 import '../widgets/wave_music_actions.dart';
 import '../widgets/wave_music_format.dart';
+import '../widgets/wave_music_scrubber.dart';
 import 'wave_music_lyrics_screen.dart';
 import 'wave_music_queue_screen.dart';
 
@@ -66,7 +68,9 @@ class _WaveMusicPlayerScreenState extends State<WaveMusicPlayerScreen> {
                             child: AspectRatio(
                               aspectRatio: 1,
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(
+                                  context.watch<SettingsProvider>().isPremiumInterface ? 28 : 12,
+                                ),
                                 child: MusicArtwork(
                                   url: track.artworkUrl,
                                   logicalSize: MediaQuery.sizeOf(context).shortestSide,
@@ -82,8 +86,11 @@ class _WaveMusicPlayerScreenState extends State<WaveMusicPlayerScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: Colors.white,
-                            fontWeight: FontWeight.w900,
-                            fontSize: isTV ? 28 : (compact ? 18 : 22),
+                            fontWeight: context.watch<SettingsProvider>().isPremiumInterface ? FontWeight.w500 : FontWeight.w900,
+                            fontSize: context.watch<SettingsProvider>().isPremiumInterface
+                                ? (isTV ? 32 : (compact ? 20 : 26))
+                                : (isTV ? 28 : (compact ? 18 : 22)),
+                            letterSpacing: context.watch<SettingsProvider>().isPremiumInterface ? 0.3 : 0,
                           ),
                         ),
                         SizedBox(height: compact ? 2 : 6),
@@ -129,34 +136,10 @@ class _WaveMusicPlayerScreenState extends State<WaveMusicPlayerScreen> {
                             return ValueListenableBuilder<Duration>(
                               valueListenable: music.player.duration,
                               builder: (context, dur, _) {
-                                final max = dur.inMilliseconds <= 0 ? 1.0 : dur.inMilliseconds.toDouble();
-                                return SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 2,
-                                    thumbShape: RoundSliderThumbShape(enabledThumbRadius: compact ? 5 : 8),
-                                    overlayShape: RoundSliderOverlayShape(overlayRadius: compact ? 12 : 16),
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      Slider(
-                                        value: pos.inMilliseconds.clamp(0, max.toInt()).toDouble(),
-                                        max: max,
-                                        activeColor: Colors.white,
-                                        inactiveColor: Colors.white24,
-                                        onChanged: (v) => music.seek(Duration(milliseconds: v.round())),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                                        child: Row(
-                                          children: [
-                                            Text(formatMusicDuration(pos), style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                                            const Spacer(),
-                                            Text(formatMusicDuration(dur), style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                return WaveMusicScrubber(
+                                  position: pos,
+                                  duration: dur,
+                                  onSeek: music.seek,
                                 );
                               },
                             );

@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/channel.dart';
 import '../services/firestore_service.dart';
 import '../services/xtream_service.dart';
+import 'dlhd/dlhd_config.dart';
+import 'dlhd/dlhd_provider.dart';
 import 'settings_provider.dart';
 
 enum ChannelsStatus { initial, loading, success, error }
@@ -83,9 +85,13 @@ class ChannelsProvider extends ChangeNotifier {
     final activeChannels = _channels.where((c) => c.getDisplayCategory(_language).trim().isNotEmpty).toList();
     
     for (var channel in activeChannels) {
-      final displayCat = channel.getDisplayCategory(_language);
+      final displayCat = _liveTvCategoryLabel(channel);
       final cat = displayCat.toUpperCase();
       _groupedChannels.putIfAbsent(cat, () => []).add(channel);
+    }
+
+    for (final list in _groupedChannels.values) {
+      list.sort((a, b) => a.order.compareTo(b.order));
     }
     
     final favorites = favoriteChannels;
@@ -95,11 +101,11 @@ class ChannelsProvider extends ChangeNotifier {
       _groupedChannels[favKey.toUpperCase()] = favorites;
     }
 
-    final categorySet = activeChannels.map((c) => c.getDisplayCategory(_language).toUpperCase()).toSet();
+    final categorySet = activeChannels.map((c) => _liveTvCategoryLabel(c).toUpperCase()).toSet();
     final favKeyUpper = favKey.toUpperCase();
     final List<String> playlistOrder = [];
     for (final channel in activeChannels) {
-      final cat = channel.getDisplayCategory(_language).toUpperCase();
+      final cat = _liveTvCategoryLabel(channel).toUpperCase();
       if (cat.isEmpty || cat == favKeyUpper || playlistOrder.contains(cat)) {
         continue;
       }
@@ -126,7 +132,19 @@ class ChannelsProvider extends ChangeNotifier {
     if (categorySet.contains('هەواڵ')) finalCategories.add('هەواڵ');
     
     finalCategories.addAll(sortedOthers);
-    _categoryList = finalCategories;
+    // Never show the experimental DLHD bucket in Live TV.
+    _categoryList = finalCategories
+        .where((c) => c.toUpperCase() != kDlhdCategory)
+        .toList();
+  }
+
+  /// Hide the temporary "DLHD" bucket — fold those channels into Sports.
+  String _liveTvCategoryLabel(Channel channel) {
+    final raw = channel.getDisplayCategory(_language).trim();
+    if (raw.toUpperCase() == kDlhdCategory) {
+      return _language == 'ku' ? 'وەرزش' : 'Sports';
+    }
+    return raw;
   }
 
   // Check if a channel is favorite
@@ -198,6 +216,7 @@ class ChannelsProvider extends ChangeNotifier {
       } else {
         _channels = await _firestoreService.getActiveChannels();
       }
+      _channels = await _mergeExperimentalDlhd(_channels);
       _applyPreviewCap();
       _updateGroups();
       _status = ChannelsStatus.success;
@@ -212,6 +231,83 @@ class ChannelsProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Keep admin Firestore DLHD channels, then ensure curated Sports/Kids catalog.
+  Future<List<Channel>> _mergeExperimentalDlhd(List<Channel> base) async {
+    if (!kDlhdEnabled) return base;
+    try {
+      final curated = await DlhdProvider.instance.loadAsWaveChannels();
+      final curatedById = <String, Channel>{};
+      for (final c in curated) {
+        final id = DlhdProvider.dlhdIdFromWaveChannel(c);
+        if (id != null && id.isNotEmpty) curatedById[id] = c;
+      }
+
+      final adminDlhd = <Channel>[];
+      final nonDlhd = <Channel>[];
+      final seenIds = <String>{};
+
+      for (final c in base) {
+        if (DlhdProvider.isDlhdChannel(c)) {
+          final id = DlhdProvider.dlhdIdFromWaveChannel(c);
+          if (id != null && id.isNotEmpty) {
+            seenIds.add(id);
+            var channel = c.id.startsWith(kDlhdIdPrefix)
+                ? c
+                : c.copyWith(id: DlhdProvider.firestoreDocId(id));
+            // Curated catalog wins for name + Sports/Kids placement.
+            final overlay = curatedById[id];
+            if (overlay != null) {
+              channel = channel.copyWith(
+                name: overlay.name,
+                category: overlay.category,
+                kurdishCategory: overlay.category,
+                stream: overlay.stream,
+                order: overlay.order,
+                isActive: true,
+                isLive: true,
+              );
+            } else {
+              final cat = channel.category.trim().isEmpty
+                  ? kDlhdCategory
+                  : channel.category.trim();
+              channel = channel.copyWith(
+                category: cat,
+                kurdishCategory: channel.kurdishCategory.trim().isEmpty
+                    ? cat
+                    : channel.kurdishCategory,
+              );
+            }
+            adminDlhd.add(channel);
+            continue;
+          }
+        }
+        nonDlhd.add(c);
+      }
+
+      final extras = curated.where((c) {
+        final id = DlhdProvider.dlhdIdFromWaveChannel(c);
+        return id != null && !seenIds.contains(id);
+      }).map((c) {
+        // Ensure both language fields have Sports/Kids so Live TV never drops them.
+        return c.copyWith(
+          kurdishCategory:
+              c.kurdishCategory.trim().isEmpty ? c.category : c.kurdishCategory,
+        );
+      }).toList();
+
+      debugPrint(
+        '[DLHD] merge admin=${adminDlhd.length} extras=${extras.length} '
+        'curated=${curatedById.keys.join(",")} '
+        'shown=${[...adminDlhd, ...extras].where((c) => curatedById.containsKey(DlhdProvider.dlhdIdFromWaveChannel(c) ?? "")).map((e) => "${e.name}/${e.category}").join("; ")}',
+      );
+
+      return [...nonDlhd, ...adminDlhd, ...extras];
+    } catch (e) {
+      debugPrint('[DLHD] merge skipped: $e');
+      return base;
+    }
+  }
+
   // Listen to real-time channel updates
   void listenToChannels() {
     _status = ChannelsStatus.loading;
@@ -219,8 +315,8 @@ class ChannelsProvider extends ChangeNotifier {
     _loadFavorites();
 
     _firestoreService.getActiveChannelsStream().listen(
-      (channels) {
-        _channels = channels;
+      (channels) async {
+        _channels = await _mergeExperimentalDlhd(channels);
         _applyPreviewCap();
         _updateGroups();
         _status = ChannelsStatus.success;

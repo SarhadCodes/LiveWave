@@ -52,7 +52,8 @@ class WaveMusicPlayerPlugin(
                 ),
             )
             if (player.isPlaying) {
-                mainHandler.postDelayed(this, 400L)
+                // Faster ticks keep lyric highlighting aligned with vocals.
+                mainHandler.postDelayed(this, 100L)
             }
         }
     }

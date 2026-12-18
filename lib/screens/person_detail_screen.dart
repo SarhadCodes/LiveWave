@@ -1,7 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import '../config/app_theme.dart';
+import '../providers/settings_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../models/movie.dart';
 import '../models/tv_show.dart';
@@ -75,6 +77,7 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final isTV = MediaQuery.sizeOf(context).width >= 900;
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     final photoUrl = TmdbService.getImageUrl(_profilePath, size: 'w300');
 
     return Scaffold(
@@ -105,7 +108,7 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(premium ? 28 : 16),
                           child: SizedBox(
                             width: isTV ? 160 : 110,
                             height: isTV ? 240 : 165,
@@ -125,12 +128,13 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                _name.toUpperCase(),
+                                premium ? _name : _name.toUpperCase(),
                                 style: TextStyle(
-                                  fontSize: isTV ? 36 : 26,
-                                  fontWeight: FontWeight.w900,
+                                  fontSize: premium ? (isTV ? 40 : 30) : (isTV ? 36 : 26),
+                                  fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
                                   color: Colors.white,
                                   height: 1.1,
+                                  letterSpacing: premium ? 0.2 : 0,
                                 ),
                               ),
                               const SizedBox(height: 8),
@@ -150,12 +154,12 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                     if (_bio.isNotEmpty) ...[
                       const SizedBox(height: 24),
                       Text(
-                        l10n.translate('biography').toUpperCase(),
-                        style: const TextStyle(
+                        premium ? l10n.translate('biography') : l10n.translate('biography').toUpperCase(),
+                        style: TextStyle(
                           color: Colors.white54,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 2,
+                          fontSize: premium ? 16 : 14,
+                          fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+                          letterSpacing: premium ? 0.3 : 2,
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -253,16 +257,17 @@ class _CreditRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final premium = context.watch<SettingsProvider>().isPremiumInterface;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          title.toUpperCase(),
-          style: const TextStyle(
+          premium ? title : title.toUpperCase(),
+          style: TextStyle(
             color: Colors.white54,
-            fontSize: 14,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 2,
+            fontSize: premium ? 16 : 14,
+            fontWeight: premium ? FontWeight.w500 : FontWeight.w900,
+            letterSpacing: premium ? 0.3 : 2,
           ),
         ),
         const SizedBox(height: 16),

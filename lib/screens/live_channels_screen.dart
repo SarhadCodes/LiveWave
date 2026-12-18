@@ -251,8 +251,9 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
                         _categoryDisplayName(filteredChannels, _selectedCategory!),
                         style: TextStyle(
                           color: AppTheme.textPrimary,
-                          fontSize: isMobile ? 20 : 24,
-                          fontWeight: FontWeight.bold,
+                          fontSize: isMobile ? 22 : 24,
+                          fontWeight: isMobile ? FontWeight.w500 : FontWeight.bold,
+                          letterSpacing: isMobile ? 0.3 : 0,
                         ),
                       ),
                     ),
@@ -271,6 +272,7 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
                             return _FocusableChannelCard(
                               channel: channel,
                               isFavorite: provider.isFavorite(channel.id),
+                              cinema: isMobile,
                               focusNode: gridFocusAt(index),
                               gridIndex: index,
                               gridItemCount: filteredChannels.length,
@@ -304,9 +306,26 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
               controller: _verticalScrollController,
               physics: const ClampingScrollPhysics(),
               slivers: [
-                SliverToBoxAdapter(
-                  child: SizedBox(height: isMobile ? AppTheme.spacingM : AppTheme.spacingXXL),
-                ),
+                if (isMobile)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Text(
+                        l10n.translate('live_tv'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 32,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.2,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: AppTheme.spacingXXL),
+                  ),
                 SliverList(
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
@@ -314,7 +333,7 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
                       final channels = provider.filterByCategory(category);
                       final previewChannels = channels.take(kCategoryPreviewLimit).toList();
                       final hasMore = channels.length > kCategoryPreviewLimit;
-                      final cardSize = isMobile ? 100.0 : 130.0;
+                      final cardSize = isMobile ? 132.0 : 130.0;
                       final cardHeight = cardSize;
                       final cardWidth = cardSize;
 
@@ -331,11 +350,12 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
 
                       return KeyedSubtree(
                         key: _focusHelper.anchorKeyFor(index),
-                        child: CategoryRowFocusScope(
+                          child: CategoryRowFocusScope(
                           helper: _focusHelper,
                           rowIndex: index,
                           builder: (focus) => MediaRow(
                             key: _focusHelper.mediaKeyFor(category),
+                            cinema: isMobile,
                             title: _categoryDisplayName(channels, category),
                             isDimmed: focus.isRowDimmed,
                             onSeeMore: hasMore
@@ -370,6 +390,7 @@ class _LiveChannelsScreenState extends State<LiveChannelsScreen> {
                               return _FocusableChannelCard(
                                 channel: channel,
                                 isFavorite: provider.isFavorite(channel.id),
+                                cinema: isMobile,
                                 focusNode: _getChannelFocusNode('row_${category}_${channel.id}'),
                                 focusPrevious: idx > 0 ? rowFocusAt(idx - 1) : null,
                                 focusNext: idx < previewChannels.length - 1
@@ -443,6 +464,7 @@ class _FocusableChannelCard extends StatelessWidget {
   final VoidCallback onTap;
   final ValueChanged<bool>? onFocusChange;
   final bool dimmed;
+  final bool cinema;
 
   const _FocusableChannelCard({
     required this.channel,
@@ -459,6 +481,7 @@ class _FocusableChannelCard extends StatelessWidget {
     required this.onTap,
     this.onFocusChange,
     this.dimmed = false,
+    this.cinema = false,
   });
 
   @override
@@ -508,6 +531,7 @@ class _FocusableChannelCard extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final isFocused = Focus.of(context).hasFocus;
+          final radius = cinema ? 22.0 : AppTheme.radiusM;
           return AnimatedOpacity(
             duration: const Duration(milliseconds: 280),
             curve: Curves.easeOutCubic,
@@ -518,11 +542,13 @@ class _FocusableChannelCard extends StatelessWidget {
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 200),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppTheme.radiusM),
+                    borderRadius: BorderRadius.circular(radius),
                     border: Border.all(
                       color: isFocused
                           ? AppTheme.focusColor
-                          : AppTheme.textTertiary.withValues(alpha: 0.15),
+                          : (cinema
+                              ? Colors.white.withValues(alpha: 0.14)
+                              : AppTheme.textTertiary.withValues(alpha: 0.15)),
                       width: isFocused ? 3 : 1,
                     ),
                     boxShadow: isFocused
@@ -547,7 +573,7 @@ class _FocusableChannelCard extends StatelessWidget {
                           ],
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(AppTheme.radiusM - 1),
+                    borderRadius: BorderRadius.circular(radius - 1),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -586,10 +612,10 @@ class _FocusableChannelCard extends StatelessWidget {
                               padding: const EdgeInsets.fromLTRB(8, 16, 8, 7),
                               child: Text(
                                 channel.name,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: cinema ? 12 : 11,
+                                  fontWeight: cinema ? FontWeight.w500 : FontWeight.w700,
                                   height: 1.1,
                                 ),
                                 maxLines: 1,

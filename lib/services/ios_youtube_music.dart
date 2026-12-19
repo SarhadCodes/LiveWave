@@ -1,6 +1,9 @@
-import 'package:flutter/foundation.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/wave_music_track.dart';
 
@@ -9,7 +12,7 @@ import '../models/wave_music_track.dart';
 class IosYoutubeMusic {
   IosYoutubeMusic._();
 
-  static final YoutubeExplode _yt = YoutubeExplode();
+  static final YoutubeExplode _yt = YoutubeExplode(_MusicYoutubeHttpClient());
 
   static Future<Map<String, dynamic>> invoke(String method, Map<String, dynamic> args) async {
     switch (method) {
@@ -70,28 +73,32 @@ class IosYoutubeMusic {
               requireWatchPage: false,
             )
             .timeout(const Duration(seconds: 8));
-        final chosen = _chooseAudio(manifest.audioOnly, excludeKeys: excludeKeys);
-        if (chosen == null) {
+        final candidates = _audioCandidates(manifest.audioOnly, excludeKeys: excludeKeys);
+        if (candidates.isEmpty) {
           debugPrint(
             '[WAVE_IOS_MUSIC] resolve no candidate title=${track.title} id=$id '
             'client=$name audioOnly=${manifest.audioOnly.length}',
           );
           continue;
         }
-        final url = chosen.url.toString();
-        if (!url.startsWith('http')) continue;
-        final uri = Uri.parse(url);
-        final mime = chosen.container == StreamContainer.m3u8 ? 'audio/mpegurl' : 'audio/mp4';
-        debugPrint(
-          '[WAVE_IOS_MUSIC] resolve ok title=${track.title} id=$id client=$name '
-          'host=${uri.host} path=${uri.path} mime=$mime '
-          'container=${chosen.container.name} codec=${chosen.audioCodec} urlExists=true',
-        );
-        return track.copyWith(
-          audioUrl: url,
-          mimeType: mime,
-          streamHeaders: _playbackHeaders,
-        );
+        for (final chosen in candidates) {
+          final url = chosen.url.toString();
+          if (!url.startsWith('http')) continue;
+          final headers = await _headersThatOpen(chosen.url, client);
+          if (headers == null) continue;
+          final uri = Uri.parse(url);
+          final mime = chosen.container == StreamContainer.m3u8 ? 'audio/mpegurl' : 'audio/mp4';
+          debugPrint(
+            '[WAVE_IOS_MUSIC] resolve ok title=${track.title} id=$id client=$name '
+            'host=${uri.host} path=${uri.path} mime=$mime '
+            'container=${chosen.container.name} codec=${chosen.audioCodec} urlExists=true',
+          );
+          return track.copyWith(
+            audioUrl: url,
+            mimeType: mime,
+            streamHeaders: headers,
+          );
+        }
       } on TimeoutException {
         lastError = 'timeout';
         debugPrint('[WAVE_IOS_MUSIC] resolve timeout title=${track.title} id=$id client=$name');
@@ -132,6 +139,64 @@ class IosYoutubeMusic {
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
     return '${uri.host}${uri.path}';
+  }
+
+  /// googlevideo answers HEAD with 403 even when a Range GET can play.
+  /// The library treats that HEAD as fatal and drops every stream.
+  static Future<Map<String, String>?> _headersThatOpen(
+    Uri url,
+    YoutubeApiClient client,
+  ) async {
+    final attempts = <Map<String, String>>[_playbackHeaders];
+    final clientUa = _clientUserAgent(client);
+    if (clientUa != null && clientUa != _playbackHeaders['User-Agent']) {
+      attempts.add({..._playbackHeaders, 'User-Agent': clientUa});
+    }
+    for (final headers in attempts) {
+      final status = await _rangeStatus(url, headers);
+      if (status == 200 || status == 206) return headers;
+    }
+    debugPrint('[WAVE_IOS_MUSIC] stream rejected host=${url.host}');
+    return null;
+  }
+
+  static String? _clientUserAgent(YoutubeApiClient client) {
+    final context = client.payload['context'];
+    if (context is! Map) return null;
+    final inner = context['client'];
+    if (inner is! Map) return null;
+    final ua = inner['userAgent']?.toString().trim() ?? '';
+    return ua.isEmpty ? null : ua;
+  }
+
+  static Future<int> _rangeStatus(Uri url, Map<String, String> headers) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(url).timeout(const Duration(seconds: 8));
+      headers.forEach(request.headers.set);
+      request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-1');
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      await response.drain<void>();
+      return response.statusCode;
+    } catch (_) {
+      return -1;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static List<AudioOnlyStreamInfo> _audioCandidates(
+    List<AudioOnlyStreamInfo> streams, {
+    Set<String> excludeKeys = const {},
+  }) {
+    final chosen = _chooseAudio(streams, excludeKeys: excludeKeys);
+    if (chosen == null) return const [];
+    final rest = streams.where((stream) {
+      if (identical(stream, chosen)) return false;
+      if (excludeKeys.contains(streamKey(stream.url.toString()))) return false;
+      return stream.container == StreamContainer.mp4 || stream.container == StreamContainer.m3u8;
+    });
+    return [chosen, ...rest];
   }
 
   static AudioOnlyStreamInfo? _chooseAudio(
@@ -268,5 +333,25 @@ class IosYoutubeMusic {
       final match = RegExp(r'[\w-]{11}').firstMatch(trimmed);
       return match?.group(0) ?? '';
     }
+  }
+}
+
+/// Lets manifest lookup keep streams when googlevideo rejects the library HEAD.
+class _MusicYoutubeHttpClient extends YoutubeHttpClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = await super.send(request);
+    final host = request.url.host;
+    if (request.method == 'HEAD' &&
+        response.statusCode == 403 &&
+        host.contains('googlevideo.com')) {
+      await response.stream.drain<void>();
+      return http.StreamedResponse(
+        const Stream<List<int>>.empty(),
+        200,
+        request: request,
+      );
+    }
+    return response;
   }
 }

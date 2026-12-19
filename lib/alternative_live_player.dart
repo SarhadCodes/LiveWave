@@ -235,13 +235,13 @@ class AlternativeLivePlayerController implements LivePlayerHandle {
 
   Future<HevcDecodeChoice> _chooseHevcDecode() async {
     if (Platform.isIOS) {
-      // VideoToolbox copy-back aborted the iPhone app as soon as HEVC opened.
-      // Software decode keeps the process alive and still paints through the
-      // Flutter texture. Android phone copy-back is unchanged.
+      // 1080p50 HEVC cannot stay realtime in software. Copy-back keeps the
+      // picture on the Flutter texture. Impeller is off on iOS so that texture
+      // can draw. Android phone copy-back is unchanged.
       return const HevcDecodeChoice(
-        hwdec: 'no',
-        useHardware: false,
-        reason: 'iPhone software decode',
+        hwdec: 'videotoolbox-copy',
+        useHardware: true,
+        reason: 'iPhone VideoToolbox copy-back',
       );
     }
     final probed = await _readHevcDecoders();

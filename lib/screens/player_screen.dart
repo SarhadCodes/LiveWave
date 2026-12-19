@@ -397,6 +397,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _scheduleRetryOrError() {
     if (!mounted || _hasError) return;
+    // AVPlayer cannot play the MPEG audio on these HEVC channels. Switch once
+    // instead of retrying the same standard player.
+    if (Platform.isIOS && !_alternativePlayer && !_autoHevcTried) {
+      _autoHevcTried = true;
+      unawaited(_switchPlayerEngine(toHevc: true));
+      return;
+    }
     if (_retryAttempt >= _maxRetryAttempts) {
       if (!_alternativePlayer && !_autoHevcTried) {
         _autoHevcTried = true;

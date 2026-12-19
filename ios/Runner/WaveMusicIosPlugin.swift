@@ -28,6 +28,8 @@ final class WaveMusicIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private var pendingResult: FlutterResult?
   private var pendingGeneration = 0
   private var readyTimeout: DispatchWorkItem?
+  private var currentRequest: [String: Any]?
+  private var loaderFallbackUsed = false
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -282,31 +284,76 @@ final class WaveMusicIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       headers.count
     )
 
-    // Progressive googlevideo rejects non-Range probes with 403, so those go
-    // through the custom loader. HLS playlists must stay on https or AVPlayer
-    // cannot follow the segment URLs.
-    let mimeLower = mime.lowercased()
-    let isHls = mimeLower.contains("mpegurl") || urlString.contains(".m3u8")
-    loader.cancelAll()
-    let asset: AVURLAsset
-    if isHls {
-      asset = AVURLAsset(
-        url: sourceURL,
-        options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
-      )
-    } else {
-      guard let playbackURL = WaveYtResourceLoader.playbackURL(from: sourceURL) else {
-        let message = "Invalid stream URL"
-        emit("error", ["message": message])
-        finishPending(error: FlutterError(code: "invalid_url", message: message, details: nil))
+    // YouTube audio is fragmented MP4 (ftyp dash). AVPlayer can open that
+    // directly when it sends Range requests. The custom loader stays as a
+    // fallback when the CDN rejects the direct open.
+    currentRequest = raw
+    loaderFallbackUsed = false
+    guard let asset = makeAsset(url: sourceURL, mime: mime, headers: headers, useLoader: false) else {
+      let message = "Invalid stream URL"
+      emit("error", ["message": message])
+      finishPending(error: FlutterError(code: "invalid_url", message: message, details: nil))
+      return
+    }
+    let item = AVPlayerItem(asset: asset)
+    replaceItem(item)
+    observe(item, generation: generation)
+    readyTimeout?.cancel()
+    let timeout = DispatchWorkItem { [weak self] in
+      guard let self, generation == self.loadGeneration, self.pendingResult != nil else { return }
+      if self.retryWithLoader(generation: generation) {
         return
       }
-      loader.headers = headers
-      loader.logLabel = currentTitle
-      let wrapped = AVURLAsset(url: playbackURL)
-      wrapped.resourceLoader.setDelegate(loader, queue: loader.queue)
-      asset = wrapped
+      self.fail(
+        message: "Timed out waiting for AVPlayerItem",
+        item: item,
+        generation: generation
+      )
     }
+    readyTimeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
+  }
+
+  private func makeAsset(
+    url: URL,
+    mime: String,
+    headers: [String: String],
+    useLoader: Bool
+  ) -> AVURLAsset? {
+    let mimeLower = mime.lowercased()
+    let isHls = mimeLower.contains("mpegurl") || url.absoluteString.contains(".m3u8")
+    loader.cancelAll()
+    if isHls || !useLoader {
+      return AVURLAsset(
+        url: url,
+        options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
+      )
+    }
+    guard let playbackURL = WaveYtResourceLoader.playbackURL(from: url) else {
+      return nil
+    }
+    loader.headers = headers
+    loader.logLabel = currentTitle
+    let wrapped = AVURLAsset(url: playbackURL)
+    wrapped.resourceLoader.setDelegate(loader, queue: loader.queue)
+    return wrapped
+  }
+
+  /// Direct open failed. Try the Range loader once before reporting the error.
+  private func retryWithLoader(generation: Int) -> Bool {
+    guard generation == loadGeneration, !loaderFallbackUsed else { return false }
+    guard let raw = currentRequest else { return false }
+    let urlString = (raw["audioUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let mime = (raw["mimeType"] as? String) ?? ""
+    let mimeLower = mime.lowercased()
+    if mimeLower.contains("mpegurl") || urlString.contains(".m3u8") { return false }
+    guard let sourceURL = URL(string: urlString) else { return false }
+    let headers = stringMap(raw["headers"])
+    guard let asset = makeAsset(url: sourceURL, mime: mime, headers: headers, useLoader: true) else {
+      return false
+    }
+    loaderFallbackUsed = true
+    NSLog("[WAVE_IOS_MUSIC] retrying with range loader title=%@", currentTitle)
     let item = AVPlayerItem(asset: asset)
     replaceItem(item)
     observe(item, generation: generation)
@@ -321,6 +368,7 @@ final class WaveMusicIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     }
     readyTimeout = timeout
     DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
+    return true
   }
 
   private func replaceItem(_ item: AVPlayerItem?) {
@@ -421,6 +469,9 @@ final class WaveMusicIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       loadArtwork()
       finishPending(error: nil)
     case .failed:
+      if retryWithLoader(generation: generation) {
+        return
+      }
       fail(
         message: item.error?.localizedDescription ?? player.error?.localizedDescription ?? "Playback failed",
         item: item,
@@ -917,8 +968,10 @@ final class WaveYtResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     if lower.contains("mpegurl") || lower.contains("m3u8") {
       return "public.m3u-playlist"
     }
-    if lower.contains("audio/mp4") || lower.contains("m4a") {
-      return AVFileType.m4a.rawValue
+    if lower.contains("audio/mp4") || lower.contains("m4a") || lower.contains("mp4") {
+      // YouTube serves fragmented MP4 (ftyp dash). Labeling it as a plain m4a
+      // makes AVPlayer fail the item.
+      return "public.mpeg-4"
     }
     if lower.contains("mpeg") && !lower.contains("mp4") {
       return "public.mp3"

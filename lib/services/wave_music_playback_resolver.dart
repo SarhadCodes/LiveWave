@@ -85,19 +85,22 @@ class WaveMusicPlaybackResolver {
       _streams.remove(track.id);
     }
     final existing = _inFlight[track.id];
-    if (existing != null) {
+    if (!force && existing != null) {
       debugPrintSynchronously(
         '[WAVE_FUTURE] resolve reuse hash=${identityHashCode(existing)} id=${track.id}',
       );
       return existing;
     }
     debugPrintSynchronously('[WAVE_FUTURE] resolve BEFORE _fetchYouTube id=${track.id}');
-    final fetchFuture = _fetchYouTube(track, startPlayback: startPlayback);
+    final fetchFuture = _fetchYouTube(track, startPlayback: startPlayback, force: force);
     debugPrintSynchronously(
       '[WAVE_FUTURE] resolve AFTER _fetchYouTube hash=${identityHashCode(fetchFuture)} type=${fetchFuture.runtimeType} id=${track.id}',
     );
-    final wrapped = fetchFuture.whenComplete(() {
-      _inFlight.remove(track.id);
+    late final Future<WaveMusicTrack> wrapped;
+    wrapped = fetchFuture.whenComplete(() {
+      if (identical(_inFlight[track.id], wrapped)) {
+        _inFlight.remove(track.id);
+      }
       debugPrintSynchronously(
         '[WAVE_FUTURE] fetch AFTER whenComplete hash=${identityHashCode(fetchFuture)} id=${track.id}',
       );
@@ -114,10 +117,18 @@ class WaveMusicPlaybackResolver {
     return wrapped;
   }
 
-  Future<WaveMusicTrack> _fetchYouTube(WaveMusicTrack track, {required bool startPlayback}) async {
+  Future<WaveMusicTrack> _fetchYouTube(
+    WaveMusicTrack track, {
+    required bool startPlayback,
+    bool force = false,
+  }) async {
     if (!kIsWeb && Platform.isIOS) {
       debugPrint('[WAVE_IOS_MUSIC] _fetchYouTube started id=${track.id} title=${track.title}');
-      final resolved = await IosYoutubeMusic.resolveTrack(track);
+      final failed = force ? IosYoutubeMusic.streamKey(track.audioUrl) : '';
+      final resolved = await IosYoutubeMusic.resolveTrack(
+        track,
+        excludeKeys: failed.isEmpty ? const {} : {failed},
+      );
       if (resolved.audioUrl.startsWith('http')) {
         final uri = Uri.tryParse(resolved.audioUrl);
         debugPrint(

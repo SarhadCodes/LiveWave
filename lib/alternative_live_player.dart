@@ -234,6 +234,15 @@ class AlternativeLivePlayerController implements LivePlayerHandle {
   }
 
   Future<HevcDecodeChoice> _chooseHevcDecode() async {
+    if (Platform.isIOS) {
+      // Phone auto-copy is Android MediaCodec. iOS must use VideoToolbox
+      // copy-back so the picture can open on the Flutter surface.
+      return const HevcDecodeChoice(
+        hwdec: 'videotoolbox-copy',
+        useHardware: true,
+        reason: 'iPhone VideoToolbox copy-back',
+      );
+    }
     final probed = await _readHevcDecoders();
     if (_decode == LiveDecodePath.phone) {
       final hardware = probed.decoders.where((decoder) => decoder.hardware);

@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -36,14 +34,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // libmpv is Android-only. Opening it on iOS throws before the first frame
-  // and leaves the white launch screen up.
-  if (!Platform.isIOS) {
-    try {
-      MediaKit.ensureInitialized();
-    } catch (e) {
-      debugPrint('MediaKit init skipped: $e');
-    }
+  // libmpv is bundled on Android and, with media_kit_libs_ios_video, on iOS.
+  // A missing framework must not stop the app before the first frame.
+  try {
+    MediaKit.ensureInitialized();
+  } catch (e) {
+    debugPrint('MediaKit init skipped: $e');
   }
   try {
     WakelockPlus.enable();

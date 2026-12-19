@@ -57,43 +57,75 @@ class IosYoutubeMusic {
       debugPrint('[WAVE_IOS_MUSIC] resolve empty id title=${track.title}');
       return track.copyWith(audioUrl: '');
     }
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(id)
-          .timeout(const Duration(seconds: 15));
-      final chosen = _chooseAudio(manifest.audioOnly, excludeKeys: excludeKeys);
-      if (chosen == null) {
+    // Default lookup tries the Android client first and often burns the
+    // whole timeout on a 403. Music clients that skip deciphering go first.
+    Object? lastError;
+    for (final client in _streamClients) {
+      final name = _clientName(client);
+      try {
+        final manifest = await _yt.videos.streamsClient
+            .getManifest(
+              id,
+              ytClients: [client],
+              requireWatchPage: false,
+            )
+            .timeout(const Duration(seconds: 8));
+        final chosen = _chooseAudio(manifest.audioOnly, excludeKeys: excludeKeys);
+        if (chosen == null) {
+          debugPrint(
+            '[WAVE_IOS_MUSIC] resolve no candidate title=${track.title} id=$id '
+            'client=$name audioOnly=${manifest.audioOnly.length}',
+          );
+          continue;
+        }
+        final url = chosen.url.toString();
+        if (!url.startsWith('http')) continue;
+        final uri = Uri.parse(url);
+        final mime = chosen.container == StreamContainer.m3u8 ? 'audio/mpegurl' : 'audio/mp4';
         debugPrint(
-          '[WAVE_IOS_MUSIC] resolve no candidate title=${track.title} id=$id '
-          'audioOnly=${manifest.audioOnly.length} exclude=${excludeKeys.length}',
+          '[WAVE_IOS_MUSIC] resolve ok title=${track.title} id=$id client=$name '
+          'host=${uri.host} path=${uri.path} mime=$mime '
+          'container=${chosen.container.name} codec=${chosen.audioCodec} urlExists=true',
         );
-        return track.copyWith(audioUrl: '');
+        return track.copyWith(
+          audioUrl: url,
+          mimeType: mime,
+          streamHeaders: _playbackHeaders,
+        );
+      } on TimeoutException {
+        lastError = 'timeout';
+        debugPrint('[WAVE_IOS_MUSIC] resolve timeout title=${track.title} id=$id client=$name');
+      } catch (e) {
+        lastError = e;
+        debugPrint(
+          '[WAVE_IOS_MUSIC] resolve client failed title=${track.title} id=$id '
+          'client=$name type=${e.runtimeType}',
+        );
       }
-      final url = chosen.url.toString();
-      if (!url.startsWith('http')) {
-        debugPrint('[WAVE_IOS_MUSIC] resolve non-http title=${track.title}');
-        return track.copyWith(audioUrl: '');
-      }
-      final uri = Uri.parse(url);
-      final mime = chosen.container == StreamContainer.m3u8 ? 'audio/mpegurl' : 'audio/mp4';
-      debugPrint(
-        '[WAVE_IOS_MUSIC] resolve ok title=${track.title} id=$id host=${uri.host} path=${uri.path} '
-        'mime=$mime container=${chosen.container.name} codec=${chosen.audioCodec} '
-        'bitrate=${chosen.bitrate.bitsPerSecond} urlExists=true',
-      );
-      return track.copyWith(
-        audioUrl: url,
-        mimeType: mime,
-        streamHeaders: _playbackHeaders,
-      );
-    } on TimeoutException {
-      debugPrint('[WAVE_IOS_MUSIC] resolve timeout title=${track.title} id=$id');
-      return track.copyWith(audioUrl: '');
-    } catch (e) {
-      debugPrint('[WAVE_IOS_MUSIC] resolve failed id=$id title=${track.title} type=${e.runtimeType} error=$e');
-      return track.copyWith(audioUrl: '');
     }
+    debugPrint(
+      '[WAVE_IOS_MUSIC] resolve failed id=$id title=${track.title} '
+      'type=${lastError.runtimeType}',
+    );
+    return track.copyWith(audioUrl: '');
   }
+
+  static String _clientName(YoutubeApiClient client) {
+    final context = client.payload['context'];
+    if (context is! Map) return 'client';
+    final inner = context['client'];
+    if (inner is! Map) return 'client';
+    return inner['clientName']?.toString() ?? 'client';
+  }
+
+  /// Order matters: these return AAC or HLS without the Android cipher path.
+  static final List<YoutubeApiClient> _streamClients = [
+    YoutubeApiClient.ios,
+    YoutubeApiClient.androidMusic,
+    YoutubeApiClient.mediaConnect,
+    YoutubeApiClient.androidVr,
+    YoutubeApiClient.tv,
+  ];
 
   /// Host+path only — never include signed query params.
   static String streamKey(String url) {
@@ -141,11 +173,15 @@ class IosYoutubeMusic {
     final results = await _yt.search.searchContent(q, filter: TypeFilters.video);
     final tracks = <Map<String, dynamic>>[];
     for (final item in results) {
-      if (item is! SearchVideo || item.isLive) continue;
-      final duration = _clockDuration(item.duration);
-      if (!_keep(item.title, duration)) continue;
-      tracks.add(_trackMap(item, duration));
-      if (tracks.length >= limit) break;
+      try {
+        if (item is! SearchVideo || item.isLive) continue;
+        final duration = _clockDuration(item.duration);
+        if (!_keep(item.title, duration)) continue;
+        tracks.add(_trackMap(item, duration));
+        if (tracks.length >= limit) break;
+      } catch (e) {
+        debugPrint('[WAVE_IOS] skip catalog row: ${e.runtimeType}');
+      }
     }
     debugPrint('[WAVE_IOS] catalog query=$q tracks=${tracks.length}');
     return tracks;

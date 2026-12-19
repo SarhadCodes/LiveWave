@@ -106,16 +106,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   LivePlayerHandle _createLivePlayer() {
-    if (Platform.isIOS) return IosLivePlayerController();
     if (_alternativePlayer) return AlternativeLivePlayerController();
+    if (Platform.isIOS) return IosLivePlayerController();
     return IptvExoPlayerController();
   }
 
   String get _otherPlayerLabel => _alternativePlayer ? 'Standard' : 'HEVC';
 
   String get _engineLabel {
-    if (Platform.isIOS) return 'iOS (AVPlayer)';
     if (_alternativePlayer) return 'HEVC (libmpv)';
+    if (Platform.isIOS) return 'iOS (AVPlayer)';
     return 'Standard (Media3 ExoPlayer)';
   }
 
@@ -234,7 +234,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   bool _channelNeedsHevc(Channel channel) {
-    if (Platform.isIOS) return false;
     return _hevcChannelIds.contains(_channelKey(channel));
   }
 
@@ -263,7 +262,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Future<void> _switchPlayerEngine({bool? toHevc}) async {
-    if (Platform.isIOS) return;
     _retryTimer?.cancel();
     _retryAttempt = 0;
     _playbackGeneration++;
@@ -400,7 +398,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void _scheduleRetryOrError() {
     if (!mounted || _hasError) return;
     if (_retryAttempt >= _maxRetryAttempts) {
-      if (!Platform.isIOS && !_alternativePlayer && !_autoHevcTried) {
+      if (!_alternativePlayer && !_autoHevcTried) {
         _autoHevcTried = true;
         unawaited(_switchPlayerEngine(toHevc: true));
         return;
@@ -1345,8 +1343,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       ),
                     ),
                     const SizedBox(height: 40),
-                    if (!Platform.isIOS) ...[
-                      GestureDetector(
+                    GestureDetector(
                         onTap: () => unawaited(_switchPlayerEngine()),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -1372,7 +1369,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         ),
                       ),
                       const SizedBox(height: 16),
-                    ],
                     Focus(
                       autofocus: true,
                       onKeyEvent: (node, event) {
@@ -1577,25 +1573,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                         _startHideChannelInfoTimer();
                                       },
                                     ),
-                                    if (!Platform.isIOS) ...[
-                                      const SizedBox(width: 8),
-                                      _buildControlActionButton(
-                                        icon: Icons.switch_video_rounded,
-                                        label: _alternativePlayer ? 'HEVC' : 'Standard',
-                                        compact: compact,
-                                        showLabel: true,
-                                        focusNode: _playerSwitchFocusNode,
-                                        idleIconColor: _alternativePlayer ? AppTheme.accentRed : null,
-                                        idleBackgroundColor: _alternativePlayer
-                                            ? AppTheme.accentRed.withValues(alpha: 0.18)
-                                            : null,
-                                        idleBorderColor: _alternativePlayer ? AppTheme.accentRed : null,
-                                        onTap: () {
-                                          unawaited(_switchPlayerEngine());
-                                          _startHideChannelInfoTimer();
-                                        },
-                                      ),
-                                    ],
+                                    const SizedBox(width: 8),
+                                    _buildControlActionButton(
+                                      icon: Icons.switch_video_rounded,
+                                      label: _alternativePlayer ? 'HEVC' : 'Standard',
+                                      compact: compact,
+                                      showLabel: true,
+                                      focusNode: _playerSwitchFocusNode,
+                                      idleIconColor: _alternativePlayer ? AppTheme.accentRed : null,
+                                      idleBackgroundColor: _alternativePlayer
+                                          ? AppTheme.accentRed.withValues(alpha: 0.18)
+                                          : null,
+                                      idleBorderColor: _alternativePlayer ? AppTheme.accentRed : null,
+                                      onTap: () {
+                                        unawaited(_switchPlayerEngine());
+                                        _startHideChannelInfoTimer();
+                                      },
+                                    ),
                                     const SizedBox(width: 8),
                                     _buildControlActionButton(
                                       icon: Icons.grid_view_rounded,

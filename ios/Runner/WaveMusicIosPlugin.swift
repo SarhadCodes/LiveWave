@@ -282,20 +282,31 @@ final class WaveMusicIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       headers.count
     )
 
-    // googlevideo rejects non-Range probes with 403. Route through a custom
-    // scheme so we can force Range requests while keeping AVPlayer's item.
-    guard let playbackURL = WaveYtResourceLoader.playbackURL(from: sourceURL) else {
-      let message = "Invalid stream URL"
-      emit("error", ["message": message])
-      finishPending(error: FlutterError(code: "invalid_url", message: message, details: nil))
-      return
-    }
+    // Progressive googlevideo rejects non-Range probes with 403, so those go
+    // through the custom loader. HLS playlists must stay on https or AVPlayer
+    // cannot follow the segment URLs.
+    let mimeLower = mime.lowercased()
+    let isHls = mimeLower.contains("mpegurl") || urlString.contains(".m3u8")
     loader.cancelAll()
-    loader.headers = headers
-    loader.logLabel = currentTitle
-
-    let asset = AVURLAsset(url: playbackURL)
-    asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+    let asset: AVURLAsset
+    if isHls {
+      asset = AVURLAsset(
+        url: sourceURL,
+        options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
+      )
+    } else {
+      guard let playbackURL = WaveYtResourceLoader.playbackURL(from: sourceURL) else {
+        let message = "Invalid stream URL"
+        emit("error", ["message": message])
+        finishPending(error: FlutterError(code: "invalid_url", message: message, details: nil))
+        return
+      }
+      loader.headers = headers
+      loader.logLabel = currentTitle
+      let wrapped = AVURLAsset(url: playbackURL)
+      wrapped.resourceLoader.setDelegate(loader, queue: loader.queue)
+      asset = wrapped
+    }
     let item = AVPlayerItem(asset: asset)
     replaceItem(item)
     observe(item, generation: generation)
